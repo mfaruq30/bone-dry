@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1a120c">
+<title>BONE DRY</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231a120c'/%3E%3Cpath d='M16 4c5 7 8 11 8 15a8 8 0 0 1-16 0c0-4 3-8 8-15z' fill='%23e8772e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/game.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a120c; }
+  #gl, #hud, #menus { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { pointer-events: none; }
+  #boot { position: fixed; inset: 0; background: #1a120c; color: #e9d9bd; display: grid; place-content: end start; padding: 6vmin; transition: opacity .5s; z-index: 10; }
+  #boot b { font-size: 9vmin; letter-spacing: .02em; line-height: .9; }
+  #boot i { display: block; height: 6px; width: 46vmin; margin-top: 3vmin; background: #3a2a1d; }
+  #boot i::before { content: ""; display: block; height: 100%; width: calc(var(--p, 0) * 100%); background: #e8772e; }
+  #boot p { margin: 1.6vmin 0 0; font-size: max(15px, 1.9vmin); color: #b59f80; min-height: 1.4em; }
+  #gpu { position: fixed; right: 2.4rem; bottom: 2.4rem; width: min(56rem, 92vw); padding: 2rem 2.4rem; background: #EADFC4; color: #14100C; font: 500 max(15px, 2.1rem)/1.3 "Gemunu Libre", "Arial Narrow", sans-serif; border-left: 1rem solid #FFB020; box-shadow: 0 .5rem 0 #14100C; z-index: 5; }
+  #gpu[hidden] { display: none; }
+  #gpu p { margin: 0; } #gpu b { font-weight: 800; }
+  #gpu button { margin-top: 1.2rem; padding: .5rem 1.6rem .6rem; border: 0; background: #14100C; color: #EADFC4; font: inherit; font-weight: 800; cursor: pointer; }
+  #gpu button:focus-visible { outline: .4rem solid #FFB020; outline-offset: .3rem; }
+  #touch { position: fixed; inset: 0; z-index: 20; display: grid; place-content: end start; padding: 8vmin; background: #1a120c; color: #e9d9bd; font: 18px/1.4 system-ui, sans-serif; }
+  #touch[hidden] { display: none; }
+  #touch a { color: #FFB020; }
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.js","three/addons/":"./vendor/three/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="hud"></canvas>
+<div id="menus"></div>
+<aside id="gpu" hidden aria-label="Graphics"><p></p><button>Got it</button></aside>
+<div id="boot"><b>BONE DRY</b><i></i><p>Lighting the flares</p></div>
+<aside id="touch" hidden><p><b>BONE DRY needs a keyboard or a gamepad.</b></p><p>Open this page on a computer. To drive with your phone as the wheel, <a href="https://github.com/mfaruq30/bone-dry">download the game</a> onto a laptop.</p></aside>
+<script>window.__ready = false; document.getElementById('touch').hidden = matchMedia('(any-pointer: fine)').matches || !matchMedia('(pointer: coarse)').matches;</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
