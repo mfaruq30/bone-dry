@@ -9,7 +9,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import WebSocket from 'ws';
 import { startServer } from '../server/server.js';
-import { sessionCode } from '../server/session.js';
+import { sessionCode, sessionFile } from '../server/session.js';
 import { CAR_IDS } from '../public/js/sim/cars.js';
 import { packInput, readInput, newer, cleanName, tally, BIT, CLOSE } from '../public/js/net/protocol.js';
 
@@ -274,4 +274,8 @@ test('a busy port is reported, not hidden', async (t) => {
 test('helpers: sequence wrap and names', () => {
   assert.equal(newer(0, 65535), true); assert.equal(newer(65535, 0), false); assert.equal(newer(5, 5), false);
   assert.equal(cleanName('  Zoë  '), 'Zoë'); assert.equal(cleanName('<script>'), 'script'); assert.equal(cleanName(null), ''); assert.equal(cleanName({ toString: 1 }), ''); assert.equal(cleanName('مرزا 7'), 'مرزا 7');
+});
+
+test('the join code is kept in a folder only this user can write, not in the shared temp folder', () => {
+  assert.equal(sessionFile(8377), path.join(os.homedir(), '.bone-dry', 'session-8377.json'));
 });

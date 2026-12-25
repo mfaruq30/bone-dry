@@ -7,10 +7,13 @@ import { newCode } from './relay.js';
 
 const KEEP = 12 * 3600_000;
 
+/** In the player's own folder: the temp folder is shared on Linux, where another account could read the code or plant a link. */
+export const sessionFile = (port) => path.join(os.homedir(), '.bone-dry', `session-${port}.json`);
+
 /** Reads the last code for this port, or makes a new one, and remembers it. */
-export function sessionCode(port, now = Date.now(), file = path.join(os.tmpdir(), `bone-dry-${port}.json`)) {
+export function sessionCode(port, now = Date.now(), file = sessionFile(port)) {
   let code = newCode();
   try { const old = JSON.parse(fs.readFileSync(file, 'utf8')); if (/^[2-9A-HJKMNP-Z]{6}$/.test(old.code) && now - old.at >= 0 && now - old.at < KEEP) code = old.code; } catch { /* first start */ }
-  try { fs.writeFileSync(file, JSON.stringify({ code, at: now })); } catch { /* a new code next time, nothing worse */ }
+  try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, JSON.stringify({ code, at: now }), { mode: 0o600 }); } catch { /* a new code next time, nothing worse */ }
   return code;
 }
