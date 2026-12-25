@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>BONE DRY phone bench (laptop side)</title>
+<style>@font-face{font-family:'Bone Stencil';src:url(/pad/bonedry-stencil.woff2)}@font-face{font-family:'Bone Plate';src:url(/pad/bonedry-plate.woff2)}
+body{margin:0;padding:22px;background:#2a2119;color:#f0e5c9;font:18px 'Bone Plate';text-transform:uppercase;display:grid;grid-template-columns:300px 1fr;gap:26px}h1{font:46px 'Bone Stencil';margin:0 0 10px}#qr{background:#fff;padding:0;width:280px}#qr svg{display:block;width:280px;height:280px}button{font:18px 'Bone Plate';padding:9px 12px 6px;margin:0 6px 6px 0;background:#e2571a;border:0;text-transform:uppercase}canvas{display:block}#net{text-transform:none;font:14px/1.5 monospace;overflow-wrap:anywhere}</style></head>
+<body><div><h1>PHONE BENCH</h1><div id="qr"></div><p id="net"></p></div><div><p id="bar"></p><canvas id="view" width="900" height="560"></canvas></div>
+<script type="module">
+// The laptop side of the phones without the game: QR code, live inputs, and a toy race with fuel, pumps, laps and hits.
+// Run the real server and open http://localhost:8377/dev/pad-host.html . Also a worked example of createPadFeed().
+import qrcode from '/vendor/qrcode.mjs';
+import { createPhoneLink } from '/js/net/host.js';
+import { createPadFeed } from '/js/net/feed.js';
+import { CARS } from '/js/sim/cars.js';
+import { PLAYER_COLORS, PLAYER_SHAPES } from '/js/config.js';
+
+window.__ready = false; const link = window.__link = createPhoneLink(), feed = createPadFeed(link), $ = (id) => document.getElementById(id), LAP = 1400, PUMPS = [400, 1100]; let race = null, shown = '';
+link.on('net', draw); link.on('change', (phones) => { link.sendLobby({ players: phones.map((p) => ({ slot: p.slot, name: p.name, color: PLAYER_COLORS[p.slot], shape: PLAYER_SHAPES[p.slot], source: 'phone', carId: p.carId, ready: p.ready })) }); draw(); });
+link.on('start', () => start()); link.on('pause', ({ slot }) => console.log(`P${slot + 1} asked for a pause`)); link.on('again', ({ votes, of }) => { if (votes === of && of) toLobby(); });
+function draw() { const u = link.urls[0]?.url; if (u && u !== shown) { shown = u; const q = qrcode(0, 'M'); q.addData(u); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize: 8, margin: 32, scalable: true }); } $('net').textContent = `${link.status} | ${link.reach} | code ${link.code}\n${link.urls.map((x) => `${x.name}: ${x.url}`).join('\n')}`; }
+for (const [label, fn] of [['Start race', start], ['Finish now', () => finish()], ['Lobby', toLobby], ['Hit', () => ev('hit', { force: 14 })], ['Oil', () => ev('slicked')], ['Give harpoon', () => race?.cars.forEach((c) => { c.item = 'harpoon'; })], ['P1 at the keyboard', () => link.setLocal([0])], ['Nobody at the keyboard', () => link.setLocal([])]]) { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; $('bar').append(b); }
+const ev = (type, o = {}, cars = race?.cars ?? []) => { for (const c of cars) feed.event({ t: type, car: c.i, ...o }, race); };
+function start() {
+  const cars = link.phones.map((p, i) => { const k = CARS[p.carId]; return { i, id: p.carId, human: p.slot, name: p.name, fuel: k.tank * 0.7, tank: k.tank, top: k.top, speed: 0, s: 0, progress: 0, lap: 1, pos: i + 1, station: -1, pumping: false, item: null, drift: 0, driftTier: 0, grounded: true, limping: false, spin: 0, respawn: 0, wrongWay: false, finished: false, finishTime: 0, bestLap: 0, lapAt: 0, itemN: 0, hold: 0, boosting: false, stats: { boostTime: 0, pumpTime: 0, stops: 0, burned: 0, topSpeed: 0 } }; });
+  if (cars.length) { race = { time: -4, laps: 3, phase: 'countdown', cars, order: cars.map((c) => c.i), n: 4 }; feed.start(race); }
+}
+function finish() { if (!race) return; race.phase = 'over'; feed.event({ t: 'over' }, race); race = null; }
+function toLobby() { race = null; link.setPhase('lobby'); }
+function step(dt) {
+  race.time += dt; const n = Math.ceil(-race.time); if (n < race.n && n >= 0) { race.n = n; if (n <= 3) feed.event({ t: 'count', n }, race); if (!n) race.phase = 'racing'; }
+  for (const c of race.cars) {
+    const k = CARS[c.id], i = link.input(c.human) ?? { throttle: 0, brake: 0 }; if (race.time < 0) continue;
+    if (i.item !== c.itemN) { c.itemN = i.item; if (c.item) { ev('itemUse', { item: c.item }, [c]); c.item = null; } }
+    const near = PUMPS.findIndex((p) => Math.abs(c.s - p) < 45), was = c.boosting; c.station = near; c.limping = c.fuel <= 0; c.boosting = i.boost && c.fuel > 0 && !c.finished; c.hold = c.boosting ? c.hold + dt : Math.max(0, c.hold - 2 * dt); if (c.boosting && !was) ev('boost', { kind: 'fuel' }, [c]);
+    const top = c.finished ? 0 : k.top * (c.limping ? 0.45 : c.boosting ? k.boostMul : 1) * (i.throttle || 0), rate = i.brake ? 34 : top > c.speed ? 17 : 9; c.speed += Math.max(-rate * dt, Math.min(rate * dt, top - c.speed)); c.drift = i.drift ? Math.sign(i.steer) : 0; c.stats.topSpeed = Math.max(c.stats.topSpeed, c.speed);
+    const wasPump = c.pumping; c.pumping = near >= 0 && c.speed < 3 && !i.throttle; if (c.pumping && !wasPump) { c.at = c.fuel; c.stats.stops++; ev('pumpStart', {}, [c]); } if (wasPump && !c.pumping) ev('pumpEnd', { litres: c.fuel - c.at }, [c]);
+    const burn = c.finished ? 0 : k.burn * (0.2 + 0.8 * (i.throttle || 0)) + (c.boosting ? k.boostBurn * Math.min(2.5, 1 + 0.35 * c.hold) : 0), before = c.fuel; if (c.pumping) { const full = c.fuel >= c.tank; c.fuel = Math.min(c.tank, c.fuel + 20 * dt); c.stats.pumpTime += dt; if (!full && c.fuel >= c.tank) ev('full', {}, [c]); } else c.fuel = Math.max(0, c.fuel - burn * dt * 2.2);
+    if (before > c.tank * 0.2 && c.fuel <= c.tank * 0.2) ev('lowFuel', {}, [c]); if (before > 0 && !c.fuel) ev('empty', {}, [c]); c.stats.burned += Math.max(0, before - c.fuel); if (c.boosting) c.stats.boostTime += dt;
+    c.progress += c.speed * dt; c.s = c.progress % LAP; const lap = Math.floor(c.progress / LAP) + 1; if (lap > c.lap && !c.finished) { const t = race.time - c.lapAt; c.lapAt = race.time; c.bestLap = c.bestLap ? Math.min(c.bestLap, t) : t; c.lap = lap; if (lap > race.laps) { c.finished = true; c.finishTime = race.time; ev('finish', { pos: c.pos, time: race.time }, [c]); } else ev('lap', { lap: lap - 1, time: t, best: true }, [c]); }
+    const next = PUMPS.map((p) => (p - c.s + LAP) % LAP), d = Math.min(...next); c.nextPump = { station: next.indexOf(d), dist: d }; c.needNext = d / 45 * k.burn * 2.2; c.needFinish = Math.max(0, race.laps * LAP - c.progress) / 45 * k.burn * 2.2; if (!c.item && Math.floor(c.progress / 300) !== c.crate) { c.crate = Math.floor(c.progress / 300); if (c.crate % 2) { c.item = ['oil', 'harpoon', 'ether'][c.crate % 3]; ev('itemGet', { item: c.item }, [c]); } }
+  }
+  race.order = [...race.cars].sort((a, b) => (b.finished ? 1e6 - b.finishTime : b.progress) - (a.finished ? 1e6 - a.finishTime : a.progress)).map((c) => c.i); race.order.forEach((id, p) => { race.cars[id].pos = p + 1; }); if (race.cars.every((c) => c.finished)) finish();
+}
+const g = $('view').getContext('2d'); let last = performance.now();
+(function loop(now) {
+  requestAnimationFrame(loop); const dt = Math.min(0.05, Math.max(0, now - last) / 1000) || 0; last = now; if (race) { step(dt); if (race) feed.frame(race); }
+  g.clearRect(0, 0, 900, 560); g.font = "22px 'Bone Plate'"; if (race) { g.fillStyle = '#f0e5c9'; g.fillText(`TIME ${race.time.toFixed(1)}`, 700, 30); }
+  for (let s = 0; s < 4; s++) { const p = link.phones.find((q) => q.slot === s), y = 40 + s * 130; g.fillStyle = PLAYER_COLORS[s]; g.fillRect(0, y, 10, 100); g.fillStyle = '#f0e5c9'; if (!p) { g.fillText(`P${s + 1} FREE`, 26, y + 30); continue; } const i = link.input(s); g.fillText(`P${s + 1} ${p.name}  ${p.carId}  ${p.connected ? 'ON' : 'LOST'} ${p.ready ? 'READY' : ''} ${i?.away ? 'AWAY' : ''}`, 26, y + 26); if (!i) continue;
+    g.fillStyle = '#17110c'; g.fillRect(26, y + 42, 300, 22); g.fillStyle = PLAYER_COLORS[s]; g.fillRect(176, y + 42, 150 * i.steer, 22); [['BOOST', i.boost], ['BRAKE', i.brake], ['DRIFT', i.drift], ['GAS', i.throttle], ['LOOK', i.look], ['RESET', i.reset]].forEach(([n, v], k) => { g.fillStyle = v ? '#e2571a' : '#17110c'; g.fillRect(340 + k * 84, y + 42, 78, 22); g.fillStyle = '#f0e5c9'; g.font = "15px 'Bone Plate'"; g.fillText(n, 348 + k * 84, y + 59); g.font = "22px 'Bone Plate'"; }); g.fillText(`ITEM ${i.item}   PITCH ${i.pitch.toFixed(2)}`, 26, y + 92); }
+})(last);
+draw(); window.__race = () => race; setTimeout(() => { window.__ready = true; }, 600);
+</script></body></html>

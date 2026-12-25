@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>refinery</title>
+<!--
+  Named views of the refinery, on top of dev/zone.html.
+    dev/zone-refinery.html?view=way      four places down the hill (default)     view=exit   the bottom half, with the Flare Gate
+    view=portal | rack | gate            single hero shots                       view=alley  behind the pipe rack, where the jerrycan is
+    view=jets | warn                     flame jets burning / 0.6 s before        view=top    from above
+  Anything else in the query string is passed on, e.g. &quality=low &car=kingsnake
+-->
+<script>
+window.__ready = false;
+const VIEWS = {
+  way: 's=805,856,905,948', exit: 's=975,1000,1040,1090', portal: 's=764', rack: 's=926&car=kingsnake', gate: 's=1000&car=kingsnake',
+  alley: 's=918&cam=low&up=1.6&lat=-15&yaw=12&back=2', jets: 's=878,904,930,956&on=1', warn: 's=878,904,930,956&warn=1&on=0', top: 'cam=top&s=920&dist=230&fov=60',
+};
+const q = new URLSearchParams(location.search), view = q.get('view') || 'way'; q.delete('view');
+location.replace(`zone.html?zone=refinery&${VIEWS[view] || VIEWS.way}${q.size ? '&' + q : ''}`);
+</script>

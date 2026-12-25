@@ -1,0 +1,107 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>BONE DRY audio lab</title>
+<style>body{margin:0;background:#0e0b08;color:#e8dcc3;font:12px Consolas,monospace}canvas{display:block}pre{margin:0;padding:8px 12px;white-space:pre-wrap}</style></head><body>
+<canvas id="c"></canvas><pre id="log">rendering...</pre>
+<script type="module">
+// Offline measurements of the real audio code. ?show=engines | cruise | kit | loops | music&song=race | mix | solo | fallback | layers
+window.__ready = false; window.__lab = {};
+import { loadKit } from '/js/audio/index.js';
+import { makeRoom, toBuffer } from '/js/audio/kit.js';
+import { ENGINES, EngineVoice, P } from '/js/audio/engine-voice.js';
+import { SONGS, secondsOf } from '/js/audio/songs.js';
+import { makeRace, drive, renderScene, measure, balance, prominence, drawSpectrogram } from '/js/audio/dev-race.js';
+import { SR, loudest, peakOf, filter } from '/js/audio/synth.js';
+
+const q = new URLSearchParams(location.search), show = q.get('show') || 'engines', cv = document.getElementById('c'), g = cv.getContext('2d'), out = [], log = (s) => out.push(s);
+const grid = (n, cols, h) => { cv.width = innerWidth; cv.height = Math.ceil(n / cols) * h; g.fillStyle = '#0e0b08'; g.fillRect(0, 0, cv.width, cv.height); const w = Math.floor(innerWidth / cols); return (i, x, label) => drawSpectrogram(g, x, (i % cols) * w, Math.floor(i / cols) * h, w - 4, h - 4, label); };
+const t0 = performance.now(), kit = await loadKit().whole, room = toBuffer(makeRoom()); log(`kit ready in ${(performance.now() - t0) | 0} ms`);
+const ALL = Object.keys(ENGINES), fmt = (m) => `LUFS ${m.lufs} maxM ${m.maxM} peak ${m.peak} over.9 ${m.over} silent ${m.silent}% corr ${m.width} NaN ${m.bad}`;
+const scene = async (sec, fn, opts) => { const r = await renderScene(kit, room, sec, fn, opts), m = measure(r.L, r.R); return { ...r, m }; };
+
+const views = {
+  // One car alone: idle and rev, pull through the gears, lift, brake.
+  async engines() {
+    const put = grid(6, 2, 330); let i = 0;
+    for (const id of ALL) {
+      const race = makeRace([id], 1), car = race.cars[0]; car.surf = 0;
+      const r = await scene(13, (core, t, dt) => { if (t < 0.02) core.setVolumes({ music: 0, sfx: 0.9 }); const rev = t > 1.2 && t < 1.7; drive(car, t < 2 ? 0 : t < 9 ? 1 : 0, dt, { boost: t > 7 && t < 9, brake: t > 11 }); if (rev) car.throttle = 1; core.mix.wheels.gain.value = 0; core.mix.boost.gain.value = 0; core.frame(race, [car], dt); });
+      put(i++, r.L, `${id}: idle, blip, pull, boost 7-9 s, lift, brake`); const b = balance(r.L, 5, 2); log(`${id.padEnd(11)} ${fmt(r.m)} | cruise bands ${b.bands.join(' ')} centroid ${b.centroid}`); window.__lab[id] = r.m;
+    }
+  },
+  // Raw voices at fixed revs, to level the cars against each other.
+  async cruise() {
+    const put = grid(18, 3, 200); let i = 0;
+    for (const id of ALL) for (const [name, f, load] of [['idle', 0, 0.04], ['cruise', 0.5, 0.55], ['flat out', 0.95, 1]]) {
+      const e = ENGINES[id], v = new EngineVoice(SR, id, 9), n = SR * 3, L = new Float32Array(n), R = new Float32Array(n), rpm = e.idle + (e.red - e.idle) * f; v.target[P.rpm] = v.rpm = rpm; v.target[P.load] = v.load = load; v.target[P.gain] = 1; v.target[P.spd] = f;
+      const a = performance.now(); v.render(L, R, n); const ms = (performance.now() - a) / 3, m = measure(L, R), b = balance(L, 1, 2); put(i++, L.subarray(SR), `${id} ${name} ${rpm | 0} rpm`); log(`${id.padEnd(11)} ${name.padEnd(9)} LUFS ${m.lufs} peak ${m.peak} centroid ${b.centroid} bands ${b.bands.join(' ')} ${ms.toFixed(1)} ms/s`); (window.__lab[id] ||= {})[name] = m.lufs;
+    }
+  },
+  async kit() {
+    const loops = /^(roll|skid|roar|jet|wind|glug|drone)/, want = q.get('only'), names = Object.keys(kit).filter((k) => want ? want.split(',').includes(k) : !loops.test(k)), put = grid(names.length, want ? 3 : 6, want ? 260 : 170);
+    names.forEach((k, i) => { const d = kit[k].getChannelData(0), b = balance(d, 0, Math.min(0.5, d.length / SR)); put(i, d, `${k} ${kit[k].duration.toFixed(2)}s`); log(`${k.padEnd(10)} loud ${loudest(d).toFixed(1)} peak ${peakOf(d).toFixed(2)} centroid ${String(b.centroid).padStart(5)} bands ${b.bands.join(' ')}`); });
+  },
+  async loops() { const names = Object.keys(kit).filter((k) => /^(roll|skid|roar|jet|wind|glug|drone)/.test(k)), put = grid(names.length, 4, 230); names.forEach((k, i) => { const d = kit[k].getChannelData(0), b = balance(d); let seam = Math.abs(d[0] - d[d.length - 1]); put(i, d, k); log(`${k.padEnd(10)} loud ${loudest(d).toFixed(1)} centroid ${b.centroid} bands ${b.bands.join(' ')} seam ${seam.toFixed(3)}`); }); },
+  async music() {
+    const song = q.get('song') || 'race', full = secondsOf(SONGS[song]), sec = Math.min(full + 1, Number(q.get('sec') || 999)), from = Number(q.get('from') || 0);
+    const r = await scene(sec, (core, t) => { if (t < 0.01) { core.setVolumes({ music: 0.6, sfx: 0 }); core.music(song); } });
+    const put = grid(4, 1, 230), x = r.L.subarray(from * SR), n = Math.floor(x.length / 4); for (let i = 0; i < 4; i++) put(i, x.subarray(i * n, (i + 1) * n), `${song} ${(from + i * n / SR).toFixed(1)}-${(from + (i + 1) * n / SR).toFixed(1)} s`);
+    log(`${song} loop ${full.toFixed(1)} s | ${fmt(r.m)} range ${r.m.range} render ${(r.ms / sec).toFixed(1)} ms/s`); let t = 0; for (const k of SONGS[song].order) { const s = SONGS[song].sections[k].bars * 240 / SONGS[song].bpm; if (t + s <= sec + 0.1) { const a = r.L.slice(t * SR, (t + s) * SR), b = r.R.slice(t * SR, (t + s) * SR), m = measure(a, b), bal = balance(a); log(`  ${k.padEnd(8)} ${t.toFixed(1)}s LUFS ${m.lufs} peak ${m.peak} punch ${m.punch} bands ${bal.bands.join(' ')} centroid ${bal.centroid}`); } t += s; }
+    window.__lab = r.m;
+  },
+  // A scripted half minute with every kind of event. ?humans=1..4
+  async mix() {
+    const n = Number(q.get('humans') || 1), ids = ['kingsnake', 'blacklung', 'motherlode', 'wishbone', 'thornback', 'oxcart', 'kingsnake', 'blacklung'], race = makeRace(ids, n), H = race.cars.slice(0, n), ev = (core, t, at, e) => { if (t >= at && t - 1 / 60 < at) core.event(e, race); };
+    race.phase = 'countdown';
+    const r = await scene(34, (core, t, dt) => {
+      if (t < 0.01) { core.music('race'); for (const c of race.cars) { c.x = (c.i % 2) * 4 - 2; c.z = -c.i * 7; } } race.time = t - 4; if (t >= 4) race.phase = 'racing';
+      for (const [k, c] of H.entries()) for (const [at, e] of [[1, { type: 'count', n: 3 }], [2, { type: 'count', n: 2 }], [3, { type: 'count', n: 1 }], [4, { type: 'count', n: 0 }]]) if (k === 0) ev(core, t, at, e);
+      for (const c of race.cars) { const b = (c.i * 0.7) % 3, boost = (t > 9 + b * 0.2 && t < 12.5) || (t > 24 && t < 26); if (boost && !c.boosting) core.event({ type: 'boost', car: c.i, kind: 'fuel' }, race); if (!boost && c.boosting) core.event({ type: 'boostEnd', car: c.i }, race); c.surf = t < 14 ? 0 : t < 17 ? 1 : t < 19 ? 6 : t < 21 ? 7 : 4; c.grounded = !(t > 21.5 && t < 22.8); c.drift = t > 13.5 && t < 16 ? 1 : 0; c.slip = c.drift ? 0.4 : 0; c.pumping = c.i < n && t > 28 && t < 31.5; if (c.pumping) { c.v = 0; c.speed = 0; c.throttle = 0; c.fuel = Math.min(c.tank, c.fuel + 20 * dt); } else drive(c, t < 4 ? (t > 3 ? 0.8 : 0) : 1, dt, { boost }); if (t < 4) { c.v = 0; c.speed = 0; } if (t > 27.4 && t < 28 && c.i < n) c.v *= 0.9; }
+      for (let c = 0; c < n; c++) { const d = c * 0.11; ev(core, t, 4.02 + d, { type: 'rocket', car: c, kind: 'perfect' }); ev(core, t, 7.6 + d, { type: 'hit', car: c, force: 13, with: 'wall' }); ev(core, t, 16.4 + d, { type: 'hit', car: c, force: 9, with: 'car' }); ev(core, t, 17 + d, { type: 'splash', car: c, force: 14 }); ev(core, t, 19 + d, { type: 'splash', car: c, force: 16 }); ev(core, t, 21.5 + d, { type: 'launch', car: c }); ev(core, t, 22 + d, { type: 'trick', car: c }); ev(core, t, 22.8 + d, { type: 'land', car: c, impact: 13, air: 1.3 }); ev(core, t, 20 + d, { type: 'lowFuel', car: c }); ev(core, t, 23.4 + d, { type: 'harpoonHit', car: c, by: (c + 1) % 8 }); ev(core, t, 26.5 + d, { type: 'lap', car: c, lap: 2, time: 60, best: c === 0 }); ev(core, t, 28 + d, { type: 'pumpStart', car: c, station: 0 }); ev(core, t, 31 + d, { type: 'full', car: c }); ev(core, t, 31.5 + d, { type: 'pumpEnd', car: c, litres: 40 }); }
+      ev(core, t, 32, { type: 'pickup', car: 0, kind: 'jerrycan' }); core.frame(race, H, dt);
+    }, { forceLoops: q.has('loops') });
+    const put = grid(4, 1, 230), k = Math.floor(r.L.length / 4); for (let i = 0; i < 4; i++) put(i, r.L.subarray(i * k, (i + 1) * k), `${n} human(s), ${(i * 8.5).toFixed(1)}-${((i + 1) * 8.5).toFixed(1)} s`);
+    log(`${n} humans | ${fmt(r.m)} | render ${(r.ms / 34).toFixed(1)} ms per second | engines: ${r.core.engines.kind}`); const part = (name, a, b) => { const m = measure(r.L.slice(a * SR, b * SR), r.R.slice(a * SR, b * SR)); log(`  ${name.padEnd(22)} LUFS ${m.lufs} maxM ${m.maxM} peak ${m.peak}`); };
+    part('countdown', 1, 4); part('GO', 4, 6); part('racing', 6, 9); part('boost', 9.4, 12.4); part('drift and clang', 13.5, 17); part('mud and water', 17, 21); part('air and landing', 21.5, 24); part('boost 2', 24.3, 26); part('pump', 28, 31.5); window.__lab = r.m;
+    log('  biggest band jump over the second before, player 1 (dB): ' + [['boost', 9], ['wall crash', 7.6], ['car clang', 16.4], ['splash', 17], ['low fuel', 20], ['trick', 22], ['landing', 22.8], ['harpoon', 23.4], ['lap horn', 26.5], ['full', 31]].map(([k, t]) => `${k} ${prominence(r.L, t).toFixed(1)}`).join(', '));
+  },
+  // One car, no music: what the driver hears from starvation, the pump, the air and every surface.
+  async solo() {
+    const id = q.get('car') || 'kingsnake', race = makeRace([id], 1), c = race.cars[0], put = grid(4, 1, 250);
+    const r = await scene(32, (core, t, dt) => {
+      if (t < 0.01) core.setVolumes({ music: 0, sfx: 0.9 }); c.limping = t < 4; c.pumping = t > 5 && t < 8; if (t > 4.9 && t < 5) { c.fuel = 4; c.v = 0; }
+      if (c.pumping) { c.v = c.speed = c.throttle = 0; c.fuel = Math.min(c.tank, c.fuel + 20 * dt); } else drive(c, 1, dt, { boost: t > 28 }); c.boostKind = t > 30.5 ? 'ether' : t > 28 ? 'fuel' : null;
+      c.grounded = !(t > 11 && t < 12.6); c.surf = t < 14 ? 0 : Math.min(8, Math.floor((t - 14) / 1.5)); c.drift = t > 14 && (t - 14) % 1.5 > 0.6 && t < 27.5 ? 1 : 0; c.slip = c.drift ? 0.42 : 0; core.frame(race, [c], dt);
+    });
+    const names = ['limping, then the pump 5-8 s', 'pull away, air 11-12.6 s, tar drift 14.6 s', 'dirt, rock, salt, sand, loose: each rolls then slides', 'mud, water, deep, boost 28 s, ether 30.5 s']; for (let i = 0; i < 4; i++) put(i, r.L.subarray(i * 8 * SR, (i + 1) * 8 * SR), `${id} ${i * 8}-${i * 8 + 8} s: ${names[i]}`);
+    const surf = ['tar', 'dirt', 'rock', 'salt', 'sand', 'loose', 'mud', 'water', 'deep']; surf.forEach((n, i) => { const a = 14 + i * 1.5, roll = measure(r.L.slice((a + 0.15) * SR, (a + 0.6) * SR)), slide = measure(r.L.slice((a + 0.7) * SR, (a + 1.45) * SR)), b = balance(r.L, a + 0.7, 0.7); log(`${n.padEnd(6)} roll ${roll.maxM} slide ${slide.maxM} LUFS, slide centroid ${b.centroid}`); });
+  },
+  // Each part of the mix by itself at its real level.
+  async layers() {
+    const cases = { engine: ['wheels', 'boost', 'hits', 'music'], wheels: ['engines', 'boost', 'hits', 'music'], boost: ['engines', 'wheels', 'hits', 'music'], music: ['engines', 'wheels', 'boost', 'hits'], all: [] }, put = grid(5, 1, 180); let i = 0;
+    for (const [name, off] of Object.entries(cases)) {
+      const race = makeRace(['kingsnake'], 1), c = race.cars[0]; c.v = 30;
+      const r = await scene(9, (core, t, dt) => { if (t < 0.01) { core.music('race'); core.setVolumes({ music: off.includes('music') ? 0 : 0.6, sfx: 0.9 }); for (const b of off) if (b !== 'music') core.mix[b].gain.value = 0; } drive(c, 1, dt, { boost: t > 5 }); core.frame(race, [c], dt); });
+      const a = measure(r.L.slice(2 * SR, 5 * SR), r.R.slice(2 * SR, 5 * SR)), b = measure(r.L.slice(5.5 * SR), r.R.slice(5.5 * SR)); put(i++, r.L, `${name}: cruise, boost from 5 s`); const small = (x, from, to) => measure(filter(filter(x.slice(from * SR, to * SR), 'hp', 190), 'hp', 150)).lufs; log(`${name.padEnd(8)} cruise ${a.lufs} LUFS peak ${a.peak} | boost ${b.lufs} LUFS peak ${b.peak} | on a laptop speaker (nothing under 180 Hz): ${small(r.L, 2, 5)}, ${small(r.L, 5.5, 9)}`); window.__lab[name] = [a.lufs, b.lufs];
+    }
+  },
+  // Behaviour, measured. Every line must say ok.
+  async checks() {
+    cv.height = 1; let fails = 0; const ok = (name, good, got) => { if (!good) fails++; log(`${good ? 'ok  ' : 'FAIL'} ${name}: ${got}`); }, cut = (r, a, b) => measure(r.L.slice(a * SR, b * SR), r.R.slice(a * SR, b * SR)), ids = ['kingsnake', 'blacklung', 'motherlode', 'wishbone', 'thornback', 'oxcart', 'kingsnake', 'blacklung'];
+    { const race = makeRace(ids, 1), c = race.cars[0]; c.v = 40; const r = await scene(6, (core, t, dt) => { if (t < 0.01) core.music('race'); if (t >= 2 && !core.paused) core.pause(true); drive(c, 1, dt, { boost: true }); core.frame(race, [c], dt); });
+      const a = cut(r, 1, 2), b = cut(r, 3.5, 6), hi = balance(r.L, 3.5, 2.5); ok('pause leaves only muffled music', b.lufs < a.lufs - 6 && b.lufs > -60 && hi.centroid < 260, `${a.lufs} -> ${b.lufs} LUFS, centroid ${hi.centroid} Hz`); }
+    { const race = makeRace(ids, 1), c = race.cars[0]; c.v = 40; const r = await scene(6, (core, t, dt) => { if (t < 2) { drive(c, 1, dt, { boost: true }); core.frame(race, [c], dt); } }); ok('cars fall silent when the game stops calling frame()', cut(r, 4, 6).maxM < -60, `${cut(r, 1, 2).lufs} -> ${cut(r, 4, 6).maxM} LUFS`); }
+    { const race = makeRace(ids, 2); const r = await scene(4, (core, t, dt) => { for (const c of race.cars) drive(c, 1, dt); if (t < 2) core.frame(race, race.cars.slice(0, 2), dt); else core.frame(null, [], dt); }); ok('no race, no noise', cut(r, 3, 4).maxM < -60, `${cut(r, 3, 4).maxM} LUFS`); }
+    { const lv = []; for (const forceLoops of [false, true]) { const race = makeRace(['kingsnake'], 1), c = race.cars[0], r = await scene(6, (core, t, dt) => { if (t < 0.01) core.mix.wheels.gain.value = 0; drive(c, 1, dt); core.frame(race, [c], dt); }, { forceLoops }); lv.push(cut(r, 2, 6).lufs, r.core.engines.kind); } ok('without AudioWorklet the engine still runs at the same level', Math.abs(lv[0] - lv[2]) < 4, lv.join(' ')); }
+    { const race = makeRace(ids, 1), r = await scene(6, (core, t, dt) => { if (t < 0.01) { core.setVolumes({ sfx: 0 }); core.music('race'); } for (const [n, at] of [[3, 0.5], [2, 1.5], [1, 2.5], [0, 3.5]]) if (t >= at && t - dt < at) core.event({ type: 'count', n }, race); });
+      let first = 0; for (let i = 1.5 * SR; i < r.L.length; i++) if (Math.abs(r.L[i]) > 0.06) { first = i / SR; break; } ok('music waits for the lights and lands on GO', cut(r, 1.5, 3.4).maxM < -45 && Math.abs(first - 3.53) < 0.04, `hush ${cut(r, 1.5, 3.4).maxM} LUFS, first drum ${first.toFixed(3)} s (GO at 3.5)`); }
+    { const race = makeRace(ids, 1); let seen = '', at = 0; const r = await scene(9, (core, t) => { if (t < 0.01) { core.setVolumes({ sfx: 0 }); core.music('race'); } core.humans = [race.cars[0]]; core.race = race; if (t >= 3 && t < 3.01) core.event({ type: 'finalLap', car: 0 }, race); if (!at && core.score.mode === 'final') { seen = core.score.deck.name; at = core.score.deck.t; } });
+      const bar = (at - 0.05) / (240 / 140); ok('last lap switches the music on a bar line', seen === 'final' && Math.abs(bar - Math.round(bar)) < 0.03, `${seen} at ${at.toFixed(3)} s = bar ${bar.toFixed(3)}`); let gap = 0, run = 0; for (let i = SR; i < 8 * SR; i += 480) { let p = 0; for (let k = 0; k < 480; k++) p = Math.max(p, Math.abs(r.L[i + k])); run = p < 0.004 ? run + 10 : 0; gap = Math.max(gap, run); } ok('no hole at the switch', gap < 120, `longest hush ${gap} ms`); }
+    { const race = makeRace(ids, 4), H = race.cars.slice(0, 4), kinds = ['boost', 'boostEnd', 'driftTier', 'hit', 'launch', 'land', 'trick', 'splash', 'pumpStart', 'pumpEnd', 'full', 'lowFuel', 'empty', 'tow', 'pickup', 'itemGet', 'itemUse', 'slicked', 'harpoonHit', 'respawn', 'lap', 'finish', 'overtake', 'rocket', 'hazard', 'finalLap', 'over', 'count']; let s = 7, most = 0; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, pick = (a) => a[Math.floor(rnd() * a.length)]; let live = 0;
+      const r = await scene(28, (core, t, dt) => { if (t < 0.01) core.music('final'); for (const c of race.cars) { if (rnd() < 0.02) { c.surf = Math.floor(rnd() * 9); c.grounded = rnd() > 0.3; c.drift = rnd() > 0.6 ? 1 : 0; c.limping = rnd() > 0.85; c.pumping = rnd() > 0.9; c.respawn = rnd() > 0.92 ? 1 : 0; } drive(c, 1, dt, { boost: true }); }
+        if (t < 20) { for (let k = 0; k < 2; k++) core.event({ type: pick(kinds), car: Math.floor(rnd() * 8), by: 2, n: 1, kind: pick(['fuel', 'mini', 'ether', 'perfect', 'warn', 'fire', 'crate']), with: pick(['wall', 'car', 'prop', 'hazard']), force: rnd() * 25, impact: rnd() * 20, tier: 2, pos: 1, item: pick(['oil', 'harpoon', 'ether']), id: 'x', x: 5, y: 0, z: 5 }, race); core.frame(race, H, dt); } most = Math.max(most, core.live); live = core.live; });
+      ok('four boosting players and 120 events a second never clip', r.m.peak < 0.95 && r.m.bad === 0 && r.m.maxM < -6, `peak ${r.m.peak}, loudest ${r.m.maxM} LUFS, NaN ${r.m.bad}`); ok('voices are capped and all end', most <= 40 && live === 0, `most ${most}, left ${live}`); }
+    log(fails ? `${fails} FAILED` : 'all checks passed'); if (fails) console.error(`${fails} audio checks failed`); window.__lab = { fails };
+  },
+};
+try { await views[show](); } catch (e) { console.error(e.stack || e); log(String(e)); }
+document.getElementById('log').textContent = out.join('\n'); window.__text = out.join('\n'); window.__ready = true;
+</script></body></html>

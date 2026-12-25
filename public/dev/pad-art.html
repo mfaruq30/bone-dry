@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>BONE DRY pad art</title><style>body{margin:0;background:#443}canvas{display:block}</style>
+<script type="module">
+import { drawCar, drawIcon, drawShape, drawHazard } from '/js/pad/art.js';
+import { plate, cutRect, inkCanvas } from '/js/pad/metal.js';
+import { CAR_IDS } from '/js/sim/cars.js'; import { PLAYER_COLORS } from '/js/config.js';
+window.__ready = false; const c = document.createElement('canvas'), W = 1280, H = 860; c.style.cssText = `width:${W}px;height:${H}px`; document.body.append(c);
+plate(c, W, H, 1.5, { poly: cutRect(0, 0, W, H, 10), color: PLAYER_COLORS[Number(new URLSearchParams(location.search).get('p') || 0)], seed: 4, shadow: 0, inkWear: .3, ink: inkCanvas(W, H, 1.5, (g) => {
+  CAR_IDS.forEach((id, i) => drawCar(g, id, 10 + (i % 3) * 425, 10 + (i / 3 | 0) * 250, 405, 230));
+  CAR_IDS.forEach((id, i) => drawCar(g, id, 20 + i * 208, 520, 190, 110, { ghost: '#17110c', same: false }));
+  ['oil', 'harpoon', 'ether', 'jerrycan', 'pump', 'look', 'reset', 'left', 'right', 'tools', 'tick', 'flag', 'empty'].forEach((n, i) => drawIcon(g, n, 55 + i * 96, 710, 70, '#17110c'));
+  ['triangle', 'square', 'circle', 'diamond'].forEach((n, i) => { g.fillStyle = '#17110c'; drawShape(g, n, 60 + i * 90, 810, 32); }); drawHazard(g, 440, 780, 500, 50);
+}) }); window.__ready = true;
+</script>

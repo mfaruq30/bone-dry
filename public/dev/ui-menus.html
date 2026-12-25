@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><title>Menus dev page</title>
+<link rel="stylesheet" href="/css/game.css">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}#world,#menus{position:fixed;inset:0;width:100%;height:100%;display:block}</style>
+<canvas id="world"></canvas><div id="menus"></div>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<script type="module">
+// ?screen=title|lobby|pause|results &players=0..4 &ready=1 &help=1 &nolink=1 &level=0..1 (title) &laps=3
+import { createMenus } from '../js/ui/menus.js';
+import { createMockRace, createMockResults, paintBackdrop } from '../js/ui/mock.js';
+import { loadFonts } from '../js/ui/paint.js';
+import { DEFAULT_SETTINGS, PLAYER_COLORS, PLAYER_SHAPES } from '../js/config.js';
+window.__ready = false;
+const q = new URLSearchParams(location.search), name = q.get('screen') || 'title', n = Number(q.get('players') ?? 2), laps = Number(q.get('laps') || 3), log = window.__log = [];
+const sources = ['kb1', 'kb2', 'phone', 'pad0'], cars = ['kingsnake', 'wishbone', 'blacklung', 'motherlode'];
+const roster = Array.from({ length: n }, (_, i) => ({ slot: i, name: `P${i + 1}`, color: PLAYER_COLORS[i], shape: PLAYER_SHAPES[i], source: sources[i], carId: cars[i], ready: false }));
+const subs = {}, link = q.has('nolink') ? null : {
+  code: 'K7QX2M', reach: 'waiting', urls: [{ url: 'http://192.168.1.50:8377/j#K7QX2M', name: 'Wi-Fi' }, { url: 'http://192.168.137.1:8377/j#K7QX2M', name: 'Mobile hotspot' }],
+  phones: n > 2 ? [{ slot: 2, name: 'Sam', connected: true, carId: 'blacklung', ready: q.has('ready') }] : [],
+  on(e, f) { (subs[e] ??= []).push(f); }, input: () => null, setLocal(s) { log.push(['local', ...s]); }, sendLobby(d) { log.push(['lobby', d.players.length]); }, sendHud() {}, fx() {}, setPhase() {}, kick(s) { log.push(['kick', s]); link.phones = link.phones.filter((p) => p.slot !== s); subs.change?.forEach((f) => f()); },
+};
+await loadFonts();
+const world = document.getElementById('world');
+function backdrop() { const w = world.width = innerWidth, h = world.height = innerHeight; paintBackdrop(world.getContext('2d'), 0, 0, w, h, 3, name === 'lobby' ? [0.13, 0.38, 0.62, 0.87].slice(0, n) : name === 'results' ? [0.8] : [0.72]); }
+backdrop(); addEventListener('resize', backdrop);
+const settings = { ...DEFAULT_SETTINGS, laps }, menus = window.__menus = createMenus(document.getElementById('menus'), { link, settings, roster });
+for (const e of ['start', 'resume', 'restart', 'quit', 'again', 'car', 'quality', 'volume', 'sound', 'lobby', 'title']) menus.on(e, (d) => log.push([e, JSON.stringify(d).slice(0, 160)]));
+menus.show(name, name === 'results' ? { race: createMockResults({ players: Math.max(1, n), laps }) } : { race: createMockRace({ players: Math.max(1, n) }) });
+if (q.has('ready')) for (const s of ['.bay[data-slot="0"] .ready', '.bay[data-slot="1"] .ready', '.bay[data-slot="3"] .ready']) document.querySelector(s)?.click();
+if (q.has('help')) document.querySelector('.trouble').click();
+let last = performance.now(), i = 0;
+requestAnimationFrame(function frame(t) { menus.update(Math.min(0.05, (t - last) / 1000)); last = t; if (++i === 4) window.__ready = true; requestAnimationFrame(frame); });
+</script>
+</html>

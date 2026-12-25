@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>BONE DRY sound bench</title>
+<style>
+:root{--ink:#17110b;--bone:#e9dcc0;--rust:#b4491d;--oil:#0f0c09;--steel:#3a3a36;--haz:#e2a21b}
+*{box-sizing:border-box}body{margin:0;background:var(--oil) radial-gradient(1200px 500px at 70% -10%,#4a2a14 0,transparent 70%);color:var(--bone);font:13px/1.35 "Bahnschrift SemiCondensed","Arial Narrow",sans-serif}
+h1,h2,button,.stamp{font-family:Impact,Haettenschweiler,"Arial Narrow Bold",sans-serif;font-weight:400;letter-spacing:.05em;text-transform:uppercase}
+header{display:flex;align-items:flex-end;gap:22px;padding:14px 20px 10px;border-bottom:6px solid;border-image:repeating-linear-gradient(-45deg,var(--haz) 0 14px,#1b150d 14px 28px) 6}
+h1{font-size:44px;line-height:.9;margin:0}h1 small{display:block;font-size:15px;color:var(--haz)}h2{font-size:19px;margin:16px 0 6px;color:var(--haz)}
+main{display:grid;grid-template-columns:minmax(360px,460px) 1fr;gap:4px 26px;padding:4px 20px 26px}
+canvas{display:block;width:100%;background:#0a0807}button{cursor:pointer;border:0;color:var(--ink);background:#cdbd9b;padding:5px 9px 4px;font-size:14px;margin:0 3px 4px 0;clip-path:polygon(4px 0,100% 0,100% calc(100% - 4px),calc(100% - 4px) 100%,0 100%,0 4px)}
+button:hover{background:#efe1c2}button:active,button.on{background:var(--rust);color:#fff3da}button.big{font-size:22px;padding:9px 16px}
+label{display:grid;grid-template-columns:92px 1fr 54px;align-items:center;gap:8px;margin:3px 0}input[type=range]{width:100%;accent-color:var(--rust)}select{background:#241b12;color:var(--bone);border:1px solid #6a5434;padding:3px;font:inherit}
+output{text-align:right;font-variant-numeric:tabular-nums}#state{font-size:15px}.row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}.nums{display:flex;gap:20px;font-size:20px;margin:6px 0}.nums b{display:block;font:12px "Bahnschrift SemiCondensed","Arial Narrow",sans-serif;color:#b7a581}
+</style></head><body>
+<header><h1>Sound bench<small>every noise in Bone Dry, by hand</small></h1><button class="big" id="go">Wake the speakers</button><span id="state" class="stamp">asleep</span></header>
+<main><section>
+<h2>Fake race</h2>
+<div class="row"><select id="car"></select><select id="players"><option value="1">1 player</option><option value="2">2 players</option><option value="3">3 players</option><option value="4">4 players</option></select><select id="surf"></select><button id="lap">Drive itself</button><button id="hold">Pause</button></div>
+<div id="sliders"></div>
+<div class="row"><button class="big" id="boost">Boost (hold, or space)</button><button id="air">In the air</button><button id="drift">Drift</button><button id="brake">Brake</button><button id="pump">At the pump</button><button id="limp">Tank empty</button></div>
+<h2>Meters</h2><div class="nums"><span><b>loudness, 0.4 s</b><i id="lufs">-</i></span><span><b>peak</b><i id="peak">-</i></span><span><b>limiter</b><i id="lim">-</i></span><span><b>gear</b><i id="gear">-</i></span><span><b>revs</b><i id="rpm">-</i></span></div>
+<canvas id="scope" width="460" height="230"></canvas>
+</section><section>
+<h2>Music</h2><div class="row" id="music"></div><h2>Interface</h2><div class="row" id="ui"></div>
+<h2>Game events, as player 1</h2><div class="row" id="events"></div><h2>Raw kit</h2><div class="row" id="kit"></div>
+</section></main>
+<script type="module">
+window.__ready = false;
+import { createAudio } from '/js/audio/index.js';
+import { makeRace, drive, fft } from '/js/audio/dev-race.js';
+import { CAR_IDS, CARS } from '/js/sim/cars.js';
+import { SURF_NAMES } from '/js/sim/surfaces.js';
+const $ = (id) => document.getElementById(id), audio = window.__audio = createAudio(), ctl = { throttle: 0, slip: 0, rival: 40, music: 0.6, sfx: 0.9 }, held = { boost: false, air: false, drift: false, brake: false, pump: false, limp: false }; let race, humans, auto = false, paused = false;
+
+const btn = (box, text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; $(box).append(b); return b; };
+CAR_IDS.forEach((id) => $('car').add(new Option(CARS[id].name, id))); SURF_NAMES.forEach((n, i) => $('surf').add(new Option(n, i)));
+const slide = (key, label, min, max, step, fmt = (v) => v.toFixed(2)) => { const l = document.createElement('label'); l.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}"><output></output>`; const [i, o] = [l.children[1], l.children[2]]; i.value = ctl[key]; o.value = fmt(ctl[key]); i.oninput = () => { ctl[key] = +i.value; o.value = fmt(ctl[key]); if (key === 'music' || key === 'sfx') audio.setVolumes({ [key]: ctl[key] }); }; $('sliders').append(l); return (v) => { i.value = ctl[key] = v; o.value = fmt(v); }; };
+const setThrottle = slide('throttle', 'Throttle', 0, 1, 0.01); slide('slip', 'Slide angle', 0, 0.6, 0.01, (v) => v.toFixed(2) + ' rad'); slide('rival', 'Rival gap', 2, 140, 1, (v) => v + ' m'); slide('music', 'Music', 0, 1, 0.05); slide('sfx', 'Effects', 0, 1, 0.05); audio.setVolumes({ music: 0.6, sfx: 0.9 });
+
+function reset() { const n = +$('players').value, me = $('car').value, rest = CAR_IDS.filter((c) => c !== me); race = makeRace([me, ...rest, 'kingsnake', 'blacklung'], n); humans = race.cars.slice(0, n); window.__race = race; }
+$('car').onchange = $('players').onchange = reset; reset();
+const ev = (e) => audio.event({ car: 0, ...e }, race);
+for (const m of ['menu', 'race', 'final', 'results', null]) btn('music', m || 'silence', () => { audio.music(m); [...$('music').children].forEach((b) => b.classList.toggle('on', b.textContent === m)); });
+for (const k of ['move', 'ok', 'back', 'join']) btn('ui', k, () => audio.ui(k));
+const EVENTS = { 'full countdown': () => { audio.music('race'); [3, 2, 1, 0].forEach((n, i) => setTimeout(() => ev({ type: 'count', n }), i * 1000)); }, 'rocket perfect': { type: 'rocket', kind: 'perfect' }, 'rocket flooded': { type: 'rocket', kind: 'flooded' }, 'boost': { type: 'boost', kind: 'fuel' }, 'boost end': { type: 'boostEnd' }, 'mini turbo': { type: 'boost', kind: 'mini' }, 'ether': { type: 'boost', kind: 'ether' }, 'boost pad': { type: 'boost', kind: 'pad' }, 'drift tier 1': { type: 'driftTier', tier: 1 }, 'drift tier 2': { type: 'driftTier', tier: 2 },
+  'scrape': { type: 'hit', force: 1, with: 'wall' }, 'wall': { type: 'hit', force: 8, with: 'wall' }, 'wall, hard': { type: 'hit', force: 18, with: 'wall' }, 'car': { type: 'hit', force: 8, with: 'car' }, 'prop': { type: 'hit', force: 6, with: 'prop' }, 'launch': { type: 'launch' }, 'trick': { type: 'trick' }, 'land': { type: 'land', impact: 7, air: 0.6 }, 'land, hard': { type: 'land', impact: 15, air: 1.6 }, 'splash': { type: 'splash', force: 14 },
+  'pump start': { type: 'pumpStart', station: 0 }, 'full': { type: 'full' }, 'pump end': { type: 'pumpEnd', litres: 40 }, 'low fuel': { type: 'lowFuel' }, 'empty': { type: 'empty' }, 'tow': { type: 'tow' }, 'jerrycan': { type: 'pickup', kind: 'jerrycan' }, 'crate': { type: 'pickup', kind: 'crate' }, 'item get': { type: 'itemGet', item: 'oil' }, 'oil drop': { type: 'itemUse', item: 'oil' }, 'harpoon fired': { type: 'itemUse', item: 'harpoon' }, 'harpoon hit': { type: 'harpoonHit', by: 1 }, 'slicked': { type: 'slicked' }, 'respawn': { type: 'respawn' },
+  'lap': { type: 'lap', lap: 2, time: 66 }, 'best lap': { type: 'lap', lap: 2, time: 61, best: true }, 'final lap': { type: 'finalLap' }, 'overtake': { type: 'overtake', pos: 3 }, 'take the lead': { type: 'overtake', pos: 1 }, 'finish 1st': { type: 'finish', pos: 1 }, 'finish 6th': { type: 'finish', pos: 6 }, 'over': { type: 'over' }, 'flame jet': { type: 'hazard', id: 'flame', kind: 'fire', x: 0, y: 0, z: 0, car: undefined }, 'boulder': { type: 'hazard', id: 'boulder', kind: 'fire', car: undefined }, 'magnet drop': { type: 'hazard', id: 'magnet', kind: 'fire', car: undefined }, 'hazard warning': { type: 'hazard', id: 'crane', kind: 'warn', car: undefined } };
+for (const [k, e] of Object.entries(EVENTS)) btn('events', k, () => (typeof e === 'function' ? e() : ev(e.type === 'hazard' ? { ...e, x: humans[0].x + 6, y: 0, z: humans[0].z + 6 } : e)));
+
+$('go').onclick = () => audio.unlock();
+const listed = new Set(), listKit = () => { if (audio.core && Object.keys(audio.core.kit).length > listed.size) for (const k in audio.core.kit) if (!listed.has(k)) { listed.add(k); btn('kit', k, () => audio.core.play(k, 0.9)); } };       // the kit arrives in two parts
+const toggle = (id, on = !held[id]) => { held[id] = on; $(id).classList.toggle('on', on); };
+for (const k of ['air', 'drift', 'brake', 'pump', 'limp']) $(k).onclick = () => { toggle(k); const c = humans[0]; if (k === 'air') ev(held.air ? { type: 'launch' } : { type: 'land', impact: 10, air: c.airTime }); if (k === 'pump') { if (held.pump) c.fuel = 4; ev(held.pump ? { type: 'pumpStart', station: 0 } : { type: 'pumpEnd', litres: 20 }); } if (k === 'limp' && held.limp) ev({ type: 'empty' }); };
+const boost = (on) => { if (on === held.boost) return; toggle('boost', on); ev(on ? { type: 'boost', kind: 'fuel' } : { type: 'boostEnd' }); };
+$('boost').onpointerdown = () => boost(true); addEventListener('pointerup', () => boost(false)); addEventListener('keydown', (e) => { if (e.code === 'Space') { e.preventDefault(); boost(true); } }); addEventListener('keyup', (e) => { if (e.code === 'Space') boost(false); });
+$('lap').onclick = () => { auto = !auto; $('lap').classList.toggle('on', auto); T = 0; }; $('hold').onclick = () => { paused = !paused; audio.pause(paused); $('hold').classList.toggle('on', paused); };
+
+let T = 0, last = performance.now(), an = null, tap = null, lp = 0;
+function script(t) {                                            // a 24 second lap for hands-free listening
+  const u = t % 24, was = (t - 1 / 60) % 24, at = (x, e) => { if (u >= x && was < x) ev(e); };
+  setThrottle(u < 21 ? 1 : 0); boost((u > 5 && u < 8) || (u > 15 && u < 17.5)); toggle('drift', u > 9 && u < 11); toggle('air', u > 13 && u < 14.2); toggle('brake', u > 20.5 && u < 21.6); toggle('pump', u > 21.6 && u < 23.8);
+  $('surf').value = u < 8 ? 0 : u < 11 ? 1 : u < 13 ? 7 : u < 18 ? 4 : 3; at(9.9, { type: 'driftTier', tier: 1 }); at(10.9, { type: 'driftTier', tier: 2 }); at(11, { type: 'splash', force: 14 }); at(13, { type: 'launch' }); at(13.5, { type: 'trick' }); at(14.2, { type: 'land', impact: 11, air: 1.2 }); at(18.4, { type: 'hit', force: 11, with: 'car' }); at(21.6, { type: 'pumpStart', station: 0 }); at(23.8, { type: 'pumpEnd', litres: 30 }); at(0.1, { type: 'lap', lap: 2, time: 66 });
+}
+function frame(now) {
+  requestAnimationFrame(frame); const dt = Math.min(0.05, (now - last) / 1000); last = now; T += dt; if (auto) script(T);
+  for (const c of race.cars) {
+    const me = c.i === 0, h = c.human >= 0; c.grounded = !(held.air && h); c.surf = +$('surf').value; c.drift = held.drift && h ? 1 : 0; c.driftTier = c.drift ? Math.min(2, c.driftTier + dt * 0.9) | 0 : 0; c.slip = h ? Math.max(ctl.slip, c.drift ? 0.4 : 0) : 0; c.limping = held.limp && h; c.pumping = held.pump && h;
+    if (c.pumping) { c.v = c.speed = c.throttle = 0; const f = c.fuel; c.fuel = Math.min(c.tank, c.fuel + 20 * dt); if (me && f < c.tank && c.fuel >= c.tank) ev({ type: 'full' }); } else drive(c, h ? ctl.throttle * (me ? 1 : 0.97 - 0.02 * c.i) : ctl.throttle * 0.9, dt, { boost: held.boost && h && !held.limp, brake: held.brake && h });
+    if (!h) { const a = humans[0]; c.x = a.x + (c.i % 2 ? 6 : -6); c.z = a.z + ctl.rival * (c.i % 3 - 1 || 1) * (1 + 0.35 * c.i); }
+  }
+  audio.frame(race, humans, dt); listKit(); $('state').textContent = audio.ready ? `running, engines: ${audio.core.engines.kind}` : audio.state; meters();
+}
+const g = $('scope').getContext('2d'), N = 4096, re = new Float64Array(N), im = new Float64Array(N);
+function meters() {
+  if (!audio.core) return; if (!an) { an = new AnalyserNode(audio.context, { fftSize: 16384 }); audio.core.mix.out.connect(an); tap = new Float32Array(16384); } an.getFloatTimeDomainData(tap); let s = 0, p = 0; for (const x of tap) { s += x * x; p = Math.max(p, Math.abs(x)); }
+  lp = Math.max(p, lp * 0.985); $('lufs').textContent = (10 * Math.log10(s / tap.length + 1e-9) + 2.3).toFixed(1) + ' dB'; $('peak').textContent = lp.toFixed(2); $('lim').textContent = audio.core.mix.limiter.reduction.toFixed(1) + ' dB'; const b = audio.core.boxes[0]; if (b) { $('gear').textContent = b.gear + 1; $('rpm').textContent = Math.round(b.rpm); }
+  for (let i = 0; i < N; i++) { re[i] = tap[16384 - N + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); im[i] = 0; } fft(re, im); const W = 460, H = 230; g.drawImage($('scope'), -2, 0); for (let y = 0; y < H; y++) { const k = 30 * (16000 / 30) ** (1 - y / H) / (audio.context.sampleRate / N), i = k | 0, v = Math.max(0, Math.min(1, (10 * Math.log10(re[i] ** 2 + im[i] ** 2 + 1e-9) + 22 + 6 * Math.log10(k)) / 72)); g.fillStyle = `hsl(${28 + 22 * v} ${90 - 20 * v}% ${v * v * 88}%)`; g.fillRect(W - 2, y, 2, 1); }
+}
+requestAnimationFrame(frame); window.__bench = { ctl, setThrottle, boost, toggle, ev, start: () => $('go').click(), auto: () => $('lap').click() }; window.__ready = true;
+</script></body></html>

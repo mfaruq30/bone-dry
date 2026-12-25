@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>BONE DRY pad, no server</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no"><link rel="stylesheet" href="/css/pad.css"></head>
+<body><main id="pad"></main>
+<script type="module">
+// The phone page with a pretend laptop. ?screen=join|code|name|garage|race|results|shut|tools &p=0..3 &safe=l,r,t,b &hud={"s":"bay","f":0.3}
+// &hold=boost,brake  &steer=-1..1  &gas=manual  &arrows=1  &side=left  &ready=1  &car=oxcart  &late=1 (the race runs without you)  &alone=1 (no game window)  &paused=1
+import { startPad } from '/js/pad/app.js';
+import { prefs } from '/js/pad/feel.js';
+window.__ready = false; const q = new URLSearchParams(location.search), screen = q.get('screen') || 'race', p = Number(q.get('p') || 0);
+localStorage.clear(); if (screen !== 'code') location.hash = 'K7QX2M'; if (q.get('gas')) prefs.gas = q.get('gas'); if (q.get('arrows')) prefs.steer = 'arrows'; if (q.get('side')) prefs.side = q.get('side');
+await Promise.all(["20px 'Bone Stencil'", "20px 'Bone Plate'"].map((f) => document.fonts.load(f)));
+const [l, r, t, b] = (q.get('safe') || '0,0,0,0').split(',').map(Number); let on; window.__sent = [];
+const net = (hello, handlers) => { on = handlers; return { live: true, open() {}, send: (m) => window.__sent.push(m), sendBytes: () => true }; };
+const app = window.__app = startPad(document.getElementById('pad'), { net, safe: { l, r, t, b } });
+const roster = [{ slot: 0, name: 'DUSTY', ready: true }, { slot: 1, name: 'RIVET', ready: false }, { slot: 2, name: 'OLD NAIL', ready: true }, { slot: 3, name: 'JACKAL', ready: true }];
+if (!['join', 'code'].includes(screen)) {
+  app.named = screen !== 'name'; const phase = q.get('late') || ['race', 'tools'].includes(screen) ? 'race' : screen === 'results' ? 'results' : 'lobby';
+  const data = phase === 'results' ? { n: 8, votes: [2, 3], winner: { name: 'RIVET', slot: 1, time: 211.62 }, rows: [{ slot: p, pos: Number(q.get('pos') || 2), time: 213.46, best: 69.21, boost: 52.4, pump: 9.1, stops: 3, burned: 171, top: 231, why: 'Boosted 21 s more than the winner, then gave it back: 3 stops, 9 s at the pump.' }] } : { laps: 3, slots: [0, 1, 2, 3] };
+  if (screen === 'shut') on.state('closed', Number(q.get('code') || 4005));
+  else { on.state('open'); on.message({ t: 'you', slot: p, token: 'x', name: roster[p].name, carId: q.get('car') || 'kingsnake', ready: !!q.get('ready'), phase, data, racing: !q.get('late'), paused: !!q.get('paused'), lobby: { players: q.get('ready') === '2' ? roster.map((x) => ({ ...x, ready: true })) : roster }, host: !q.get('alone') }); }
+  if (screen === 'tools') app.tools(true);
+  const hud = { t: 'hud', s: 'go', f: 0.62, lt: 37, tk: 60, n1: 0.31, n2: 0.78, np: 412, p: 3, n: 8, l: 2, L: 3, v: 168, b: 0, it: 'harpoon', air: 0, ...JSON.parse(q.get('hud') || '{}') };
+  if (phase === 'race') { on.message(hud); setInterval(() => on.message(hud), 100); const fx = q.get('fx'); if (fx) setTimeout(() => on.message({ t: 'fx', ...JSON.parse(fx) }), 1200); }
+  const race = document.querySelector('.race'), touch = (id, x, y, type = 'pointerdown') => race.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+  setTimeout(() => { for (const [i, id] of (q.get('hold') || '').split(',').filter(Boolean).entries()) { const e = race.querySelector(`[aria-label^="${{ boost: 'Boost', brake: 'Brake', gas: 'Gas', look: 'Look', left: 'Left', right: 'Right' }[id]}"]`).getBoundingClientRect(); touch(20 + i, e.x + e.width / 2, e.y + e.height / 2); }
+    if (q.get('steer')) { const w = innerWidth >= innerHeight, x = w ? innerWidth * 0.2 : innerWidth * 0.24, y = innerHeight * (w ? 0.7 : 0.78); touch(9, x, y); touch(9, x + 74 * Number(q.get('steer')), y, 'pointermove'); } }, 60);
+}
+setTimeout(() => { window.__ready = true; }, 900);
+</script></body></html>

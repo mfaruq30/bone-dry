@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BONE DRY: controller</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#1c140d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
+<link rel="preload" href="/pad/bonedry-stencil.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/pad/bonedry-plate.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/css/pad.css">
+<!-- one round trip instead of five on slow Wi-Fi -->
+<link rel="modulepreload" href="/js/pad/app.js">
+<link rel="modulepreload" href="/js/pad/ui.js">
+<link rel="modulepreload" href="/js/pad/metal.js">
+<link rel="modulepreload" href="/js/pad/art.js">
+<link rel="modulepreload" href="/js/pad/garage.js">
+<link rel="modulepreload" href="/js/pad/race.js">
+<link rel="modulepreload" href="/js/pad/controls.js">
+<link rel="modulepreload" href="/js/pad/wheel.js">
+<link rel="modulepreload" href="/js/pad/tank.js">
+<link rel="modulepreload" href="/js/pad/layout.js">
+<link rel="modulepreload" href="/js/pad/feel.js">
+<link rel="modulepreload" href="/js/pad/socket.js">
+<link rel="modulepreload" href="/js/net/protocol.js">
+<link rel="modulepreload" href="/js/config.js">
+<link rel="modulepreload" href="/js/sim/cars.js">
+<link rel="modulepreload" href="/js/sim/fuel.js">
+<link rel="modulepreload" href="/js/ui/story.js">
+</head>
+<body>
+<main id="pad"><p class="boot">BONE DRY</p></main>
+<script>
+// A browser too old for the page would show its name for ever
+setTimeout(function () { var p = document.querySelector(".boot"); if (p) { p.style.fontSize = "22px"; p.style.padding = "24px"; p.textContent = "Still loading. If nothing happens, open this link in Chrome or Safari."; } }, 12000);
+</script>
+<script type="module">
+import { startPad } from '/js/pad/app.js';
+await Promise.all(["20px 'Bone Stencil'", "20px 'Bone Plate'"].map((f) => document.fonts.load(f)));
+await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));      // show the name before the metal shaders compile
+startPad(document.getElementById('pad'));
+</script>
+</body>
+</html>

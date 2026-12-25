@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>salt drive-through</title>
+<!-- Drives the chase camera through the zone at racing speed, on top of zone.html. Space: stop and go. Arrows: step.
+     All zone.html options work here too, e.g. dev/zone-salt.html?quality=low. For stills: ?hold=1&s=1130 -->
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#1a1512}iframe{border:0;width:100vw;height:100vh;display:block}</style>
+<iframe id="f"></iframe>
+<script type="module">
+window.__ready = false;
+const S0 = 1130, S1 = 1500, SPEED = 46, q = new URLSearchParams(location.search), hold = q.has('hold'), f = document.getElementById('f'); q.set('zone', 'salt'); if (!q.has('s')) q.set('s', S0);
+f.src = 'zone.html?' + q; let go = !hold, last = performance.now();
+addEventListener('message', (e) => { if (e.data === 'toggle') go = !go; });
+const key = (e) => { if (e.code === 'Space') { go = !go; e.preventDefault(); } };
+addEventListener('keydown', key); f.addEventListener('load', () => f.contentWindow.addEventListener('keydown', key));
+(function tick(now) {
+  const w = f.contentWindow, dt = Math.min(.05, (now - last) / 1000 || 0); last = now;
+  if (w && w.__ready) { window.__ready = true; window.__stats = w.__stats; if (go) for (const v of w.__view.views) { v.s += SPEED * dt; if (v.s > S1) v.s = S0; v.speed01 = .8; } }
+  requestAnimationFrame(tick);
+})(last);
+</script>

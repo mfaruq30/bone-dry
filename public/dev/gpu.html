@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>gpu check</title>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<body style="margin:0;background:#111;color:#eee;font:14px monospace"><pre id="o"></pre>
+<script type="module">
+import * as THREE from 'three';
+const r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+r.setSize(400, 300); document.body.append(r.domElement);
+const gl = r.getContext(); const ext = gl.getExtension('WEBGL_debug_renderer_info');
+const info = { three: THREE.REVISION, gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'n/a', webgl2: r.capabilities.isWebGL2, maxTex: r.capabilities.maxTextureSize, floatRT: !!gl.getExtension('EXT_color_buffer_float'), halfFloatRT: !!gl.getExtension('EXT_color_buffer_half_float'), webgpu: !!navigator.gpu };
+const s = new THREE.Scene(); const c = new THREE.PerspectiveCamera(60, 4/3, .1, 100); c.position.z = 3;
+s.add(new THREE.Mesh(new THREE.TorusKnotGeometry(.8,.3,128,16), new THREE.MeshNormalMaterial())); r.render(s, c);
+window.__info = info; document.getElementById('o').textContent = JSON.stringify(info, null, 1); window.__ready = true;
+</script>

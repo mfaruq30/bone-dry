@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><title>render swatches</title>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100%;height:100%;display:block}
+#l{position:fixed;inset:0;pointer-events:none;font:700 12px "Bahnschrift","DIN Alternate","Arial Narrow",sans-serif;color:#f2dfba;letter-spacing:.06em;text-shadow:0 1px 2px #000}#l b{position:absolute;transform:translate(-50%,0)}</style>
+<canvas id="c"></canvas><div id="l"></div>
+<script type="module">
+// Every material on a ball and a slab, with the variants that zones and cars ask for.  ?q=quality  ?page=0..2 (2 = cloth, glow, fire and every particle kind)
+window.__ready = false;
+import * as THREE from 'three';
+import { createEngine } from '/js/render/engine.js';
+import * as MAT from '/js/render/materials.js';
+import { createSky } from '/js/render/sky.js';
+import { shared } from '/js/render/shared.js';
+import { createParticles, PARTICLE_KINDS } from '/js/render/particles.js';
+const Q = new URLSearchParams(location.search), engine = createEngine(document.getElementById('c'), { quality: Q.get('q') || 'high', dynamic: false }), { scene } = engine;
+window.__stats = engine.info; createSky(scene);
+const plain = MAT.dustify(new THREE.MeshLambertMaterial({ color: '#8a7f6e' })), pages = [
+  [['rock', MAT.makeRock({})], ['rock dark, deep', MAT.makeRock({ color: '#7d6250', crack: 1.4, scale: 0.7 })], ['rock strata x3', MAT.makeRock({ color: '#b5673a', scale: 1.2, strata: 1 })], ['chrome', MAT.makeMetal({ chrome: 1, rust: 0 })],
+   ['chrome + rust', MAT.makeMetal({ chrome: 1, rust: 0.45 })], ['steel', MAT.makeMetal({ chrome: 0.3, rust: 0.1 })], ['rusted through', MAT.makeMetal({ chrome: 0.2, rust: 0.9 })], ['spike', MAT.makeSpike({})]],
+  [['paint fresh', MAT.makePaint({ color: '#8f1d14', wear: 0 })], ['paint used', MAT.makePaint({ color: '#c98a1e', wear: 0.4 })], ['paint wrecked', MAT.makePaint({ color: '#2f8f86', wear: 0.85 })], ['paint black', MAT.makePaint({ color: '#2b2b2e', wear: 0.35 })],
+   ['wood', MAT.makeWood({})], ['rubber', MAT.makeRubber()], ['concrete', MAT.makeConcrete({})], ['dustify(Lambert)', plain]],
+  [],
+][+(Q.get('page') || 0)];
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2), MAT.makeTerrainMaterial({ surfaceTexture: MAT.makeSurfaceTexture(new Uint8Array(16).fill(5), 4), size: 200, res: 4 })); floor.receiveShadow = true; scene.add(floor);
+const ball = new THREE.SphereGeometry(0.8, 72, 48), slab = new THREE.BoxGeometry(1.7, 1.5, 0.35), cone = new THREE.ConeGeometry(0.45, 1.8, 32, 6), labels = [], put = (g, m, x, y, z, r = 0) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.rotation.y = r; o.castShadow = o.receiveShadow = true; scene.add(o); return o; };
+pages.forEach(([n, m], i) => { const x = (i % 4 - 1.5) * -2.35, z = i < 4 ? 1.6 : -3.6, y = 0; put(n === 'spike' ? cone : ball, m, x, 0.85 + y, z); put(slab, m, x, 0.75 + y, z + 1.55, 0.25); labels.push([n, new THREE.Vector3(x, 0.02, z - 1.15)]); });
+// the sun sits behind the camera's right shoulder here, as it does for half of every lap
+const cam = new THREE.PerspectiveCamera(42, 1, 0.1, 900); cam.position.set(0, 6.6, -11.6); cam.lookAt(0, 0.2, -0.3);
+const view = { rect: [0, 0, 1, 1], camera: cam, focus: new THREE.Vector3(0, 0, -1), zone: 'salt', speed01: 0, boost01: 0 }, L = document.getElementById('l'), v = new THREE.Vector3(); let n = 0;
+if (Q.get('sun') !== 'front') { const d = shared.uSunDir.value; d.set(-0.55, 0.42, -0.72).normalize(); }
+const fx = createParticles(scene), show = !pages.length, SPEED = { dust: 1.5, sand: 6, mud: 8, water: 7, spark: 7, smoke: 1.2, fire: 1.5, boost: 9, salt: 1.5, debris: 7 }, RATE = { dust: 9, sand: 24, mud: 22, water: 26, spark: 60, smoke: 8, fire: 30, boost: 90, salt: 9, debris: 12 };
+if (show) {
+  PARTICLE_KINDS.forEach((k, i) => labels.push([k, new THREE.Vector3((i % 5 - 2) * -2.7, 0.02, i < 5 ? 0.4 : -4.6)]));
+  [['cloth', MAT.makeCloth({ color: '#c8371a', stripe: '#e8d2a2', flutter: 0.8 }), -5], ['cloth plain', MAT.makeCloth({ color: '#d99a22', flutter: 0.8 }), -1.6]].forEach(([n, m, x]) => { const f = put(new THREE.PlaneGeometry(2.6, 1.6, 24, 10), m, -x, 2.4, 5); f.rotation.y = Math.PI; labels.push([n, new THREE.Vector3(-x, 0.9, 5)]); });
+  const g = put(new THREE.TorusGeometry(0.6, 0.12, 16, 48), MAT.makeGlow({ color: '#ff5a10', intensity: 9 }), -2, 2.2, 5); g.castShadow = false; labels.push(['glow', new THREE.Vector3(-2, 0.9, 5)]);
+  const fire = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 2.6), MAT.makeFire({})); fire.position.set(-5, 2.2, 5); scene.add(fire); labels.push(['fire', new THREE.Vector3(-5, 0.7, 5)]);
+}
+const puffs = (dt) => { if (show) PARTICLE_KINDS.forEach((k, i) => { const x = (i % 5 - 2) * -2.7, z = i < 5 ? 2 : -3, v = SPEED[k], j = () => Math.random() - 0.5; for (let q = RATE[k] * dt; Math.random() < q; q--) k === 'boost' ? fx.emit(k, x + 0.9, 0.9, z, -v + j() * 0.5, j() * 0.5, j() * 0.5) : fx.emit(k, x + j() * 0.2, 0.25, z, j() * v * 0.35, v * (0.7 + 0.4 * Math.random()), j() * v * 0.35, 0.6); }); fx.update(dt); };
+for (let i = 0; i < 100; i++) puffs(1 / 60);
+engine.bakeShadows();
+(function frame() { puffs(1 / 60); engine.render([view], 1 / 60); if (++n === 8) { for (const [t, p] of labels) { v.copy(p).project(cam); const b = document.createElement('b'); b.textContent = t.toUpperCase(); b.style.left = (v.x * 0.5 + 0.5) * 100 + '%'; b.style.top = (0.5 - v.y * 0.5) * 100 + '%'; L.append(b); } window.__ready = true; } requestAnimationFrame(frame); })();
+</script>

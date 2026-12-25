@@ -1,0 +1,148 @@
+<!doctype html><meta charset="utf-8"><title>zone viewer</title>
+<!--
+  One zone on the real terrain, with the real sky, sun and water. Made for the zone builders.
+    dev/zone.html?zone=canyon&s=520                  chase camera (7 m behind, 2.6 m up, 75 degrees)
+    ...&s=400,480,560,640                            up to 9 places at once, one tile each
+    ...&cam=top&dist=140                             from above          cam=side  from the right of the road      cam=low  0.8 m up
+    ...&lat=4  &route=ledge  &yaw=30 (look right, degrees)  &pitch=-10  &up=2.6  &back=7  &fov=75
+    ...&t=12.5                                       race clock for hazards (they run from there)
+    ...&warn=1&on=1                                  force every hazard's warn / on value
+    ...&world=1                                      also draw stations, signs, start gantry and pickups
+    ...&all=1                                        draw every zone, not just this one
+    ...&car=kingsnake                                put a car on the road
+    ...&quality=low|medium|high|ultra  &bare=1 (terrain only)
+  Arrow keys move along the road in a normal browser.
+  window.__stats = { calls, tris, ms, zone: { calls, tris }, missing: [...] }      window.__view = { scene, engine, zones, terrain, track }
+-->
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%;background:#1a1512;overflow:hidden}canvas{display:block;width:100vw;height:100vh}#note{position:fixed;left:8px;bottom:6px;font:12px/1.35 monospace;color:#ffe9c8;text-shadow:0 1px 2px #000;white-space:pre}</style>
+<canvas id="c"></canvas><div id="note">baking terrain</div>
+<script type="module">
+window.__ready = false;
+import * as THREE from 'three';
+import { createTrack } from '../js/sim/track.js';
+import { createTerrainAsync } from '../js/sim/terrain.js';
+import zoneDefs from '../js/sim/zones/index.js';
+import { shared, ZONE_FOG } from '../js/render/shared.js';
+import { zoneContext, costOf } from '../js/world/ctx.js';
+import { ZONE_FILES, loadZone } from '../js/world/zones/index.js';
+import { createTerrainMesh } from '../js/world/terrain-mesh.js';
+
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? Number(q.get(k)) : d), note = document.getElementById('note'), canvas = document.getElementById('c');
+const zone = q.get('zone') || 'canyon', quality = q.get('quality') || 'high', missing = [];
+// A module that is not written yet must not break the page: warn and go on without it.
+const soft = async (path) => { try { return await import(path); } catch (e) { missing.push(`${path}: ${e.message}`); console.warn(`[zone] without ${path}: ${e.message}`); return null; } };
+const tryDo = (what, fn) => { try { return fn(); } catch (e) { missing.push(`${what}: ${e.message}`); console.error(`[zone] ${what}: ${e.stack}`); return null; } };
+
+const track = createTrack(), t0 = performance.now();
+const terrain = await createTerrainAsync(track, zoneDefs, (p) => { note.textContent = `baking terrain ${Math.round(p * 100)} %`; });
+const bakeMs = performance.now() - t0;
+const [engineMod, mat, skyMod, kit, partMod, worldMod] = await Promise.all([soft('../js/render/engine.js'), soft('../js/render/materials.js'), soft('../js/render/sky.js'), soft('../js/cars/kit.js'), soft('../js/render/particles.js'), soft('../js/world/index.js')]);
+
+// ---- renderer: the real engine, or a plain stand-in while it does not exist
+let engine = engineMod && tryDo('createEngine', () => engineMod.createEngine(canvas, { quality }));
+if (!engine) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }), scene = new THREE.Scene(), sun = new THREE.DirectionalLight(0xffe0b0, 3.2);
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.autoClear = false; renderer.info.autoReset = false;
+  scene.background = new THREE.Color(0xc99a6a); scene.fog = new THREE.FogExp2(0xc99a6a, 0.0016); scene.add(new THREE.HemisphereLight(0x9db4c4, 0x7a5233, 1.3), sun, sun.target);
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 500 }); sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.4;
+  engine = { renderer, scene, sun, info: { calls: 0, tris: 0, ms: 0 }, resize() { renderer.setSize(innerWidth, innerHeight, false); },
+    render(views) {
+      renderer.info.reset(); renderer.setScissorTest(true);
+      for (const v of views) {
+        const [x, y, w, h] = v.rect, W = innerWidth, H = innerHeight; renderer.setViewport(x * W, (1 - y - h) * H, w * W, h * H); renderer.setScissor(x * W, (1 - y - h) * H, w * W, h * H); renderer.clear();
+        v.camera.aspect = (w * W) / (h * H); v.camera.updateProjectionMatrix(); sun.target.position.copy(v.focus); sun.position.copy(v.focus).addScaledVector(shared.uSunDir.value, 240); sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
+        renderer.render(scene, v.camera);
+      }
+      this.info.calls = renderer.info.render.calls; this.info.tris = renderer.info.render.triangles;
+    } };
+  engine.resize();
+}
+const { scene } = engine;
+const sky = skyMod && tryDo('createSky', () => skyMod.createSky(scene));
+const particles = partMod && tryDo('createParticles', () => partMod.createParticles(scene, { max: 4000 }));
+
+// ---- terrain
+let ground = worldMod && tryDo('makeGround', () => worldMod.makeGround(track, terrain));
+if (!ground && mat?.makeTerrainMaterial) ground = tryDo('makeTerrainMaterial', () => {
+  const surfaceTexture = mat.makeSurfaceTexture ? mat.makeSurfaceTexture(terrain.S, terrain.n) : new THREE.DataTexture(terrain.S, terrain.n, terrain.n, THREE.RedFormat);
+  surfaceTexture.needsUpdate = true; return mat.makeTerrainMaterial({ surfaceTexture, size: terrain.size, res: terrain.n, roadTexture: mat.makeRoadTexture?.(track, { size: terrain.size, res: terrain.n }) });
+});
+if (!ground) { // stand-in: one flat colour per surface, painted from the same grid
+  const COL = [[70, 62, 58], [150, 100, 62], [128, 90, 68], [226, 214, 192], [176, 118, 64], [222, 162, 98], [70, 56, 34], [92, 110, 104], [40, 66, 74]], px = new Uint8Array(terrain.n * terrain.n * 4);
+  for (let i = 0; i < terrain.S.length; i++) { const c = COL[terrain.S[i]]; px.set([c[0], c[1], c[2], 255], i * 4); }
+  const map = new THREE.DataTexture(px, terrain.n, terrain.n); map.colorSpace = THREE.SRGBColorSpace; map.magFilter = THREE.LinearFilter; map.minFilter = THREE.LinearMipmapLinearFilter; map.generateMipmaps = true; map.needsUpdate = true;
+  ground = new THREE.MeshStandardMaterial({ map, roughness: 0.95 });
+  ground.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>\nvMapUv = ((modelMatrix * vec4(position, 1.0)).xz + ${terrain.size / 2}.0) / ${terrain.size}.0;`); };
+}
+const land = createTerrainMesh(terrain, ground, { quality }); scene.add(land.group);
+
+// ---- water
+const lake = worldMod && tryDo('makeLake', () => worldMod.makeLake(terrain));
+if (lake) scene.add(lake);
+else { const w = new THREE.Mesh(new THREE.PlaneGeometry(300, 300).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x2f5a60, roughness: 0.12, metalness: 0.2, transparent: true, opacity: 0.82 })); w.position.set(10, terrain.waterY, 30); scene.add(w); }
+
+// ---- zones
+const zones = [];
+if (!q.has('bare')) for (const id of q.has('all') ? ZONE_FILES : [zone]) {
+  let def; try { def = await loadZone(id); } catch (e) { missing.push(`zones/${id}.js: ${e.message}`); console.warn(`[zone] no visual file for ${id} yet: ${e.message}`); continue; }
+  const t1 = performance.now(), z = tryDo(`zones/${id}.js build()`, () => def.build(zoneContext({ track, terrain, zone: id, kit, mat, particles, quality })));
+  if (z?.group) { scene.add(z.group); zones.push({ id, z, buildMs: Math.round(performance.now() - t1), ...costOf(z.group) }); }
+}
+
+// ---- a race just real enough for hazards and signs
+const race = { time: num('t', 0), phase: 'racing', laps: 3, track, cars: [], order: [], slicks: [], harpoons: [], drainEvents: () => [],
+  hazards: terrain.hazards.map((h) => ({ ...h, y: h.y ?? (h.x !== undefined ? terrain.height(h.x, h.z) : 0), x: h.x ?? h.path?.[0][0], z: h.z ?? h.path?.[0][1], yaw: h.yaw ?? 0, on: 0, warn: 0 })),
+  pickups: terrain.pickups.map((p) => ({ ...p, live: true })) };
+let hazardsMod = terrain.hazards.length ? await soft('../js/sim/hazards.js') : null;
+const stepHazards = (dt) => { // the real logic when it exists; otherwise a plain cycle so animation can be judged
+  for (const h of race.hazards) {
+    const P = h.period || 6, u = (((race.time + (h.phase || 0)) % P) + P) % P / P;
+    if (h.path) { const n = h.path.length - 1, a = u * n, i = Math.min(n - 1, Math.floor(a)), f = a - i; h.x = h.path[i][0] + (h.path[i + 1][0] - h.path[i][0]) * f; h.z = h.path[i][1] + (h.path[i + 1][1] - h.path[i][1]) * f; h.y = terrain.height(h.x, h.z); }
+    h.warn = q.has('warn') ? num('warn') : u > 0.6 && u < 0.75 ? (u - 0.6) / 0.15 : 0; h.on = q.has('on') ? num('on') : u >= 0.75 ? 1 : 0;
+  }
+};
+let world = null;
+if (q.has('world') && worldMod) world = await worldMod.createFixtures({ scene, track, terrain, quality });
+let car = null;
+if (q.has('car')) { const c = await soft('../js/cars/index.js'); car = c && tryDo('createCar', () => c.createCar(q.get('car'), { color: '#F0E442', shape: 'triangle', number: 1 })); if (car) scene.add(car.group); }
+
+// ---- cameras
+const spots = (q.get('s') || String(Math.round((terrain.track.main.cpS[0]) || 0))).split(',').map(Number).slice(0, 9), cols = Math.ceil(Math.sqrt(spots.length)), rows = Math.ceil(spots.length / cols);
+const route = q.has('route') ? track.shortcuts.find((r) => r.id === q.get('route')) : undefined, cam = q.get('cam') || 'chase', D2R = Math.PI / 180;
+const views = spots.map((s, i) => ({ s, rect: [(i % cols) / cols, Math.floor(i / cols) / rows, 1 / cols, 1 / rows], camera: new THREE.PerspectiveCamera(num('fov', cam === 'top' ? 45 : 75), 16 / 9, 0.2, 2400), focus: new THREE.Vector3(), zone, speed01: num('speed', 0), boost01: 0, fuel01: num('fuel', 1) }));
+const p = {}, look = new THREE.Vector3();
+function pose(v) {
+  track.at(v.s, num('lat', 0), route, p); const y = terrain.height(p.x, p.z), fx = Math.sin(p.yaw), fz = Math.cos(p.yaw), rx = -fz, rz = fx, c = v.camera; v.focus.set(p.x, y, p.z); v.zone = p.zone;
+  if (cam === 'top') { const d = num('dist', 130); c.position.set(p.x - fx * d * 0.25, y + d, p.z - fz * d * 0.25); look.set(p.x, y, p.z); }
+  else if (cam === 'side') { const d = num('dist', 26); c.position.set(p.x + rx * d, y + num('up', 5), p.z + rz * d); c.position.y = Math.max(c.position.y, terrain.height(c.position.x, c.position.z) + 1.2); look.set(p.x, y + 1.5, p.z); }
+  else {
+    const back = num('back', 7), up = num('up', cam === 'low' ? 0.8 : 2.6); c.position.set(p.x - fx * back, 0, p.z - fz * back); c.position.y = Math.max(y, terrain.height(c.position.x, c.position.z)) + up;
+    const a = p.yaw - num('yaw', 0) * D2R, e = Math.tan((num('pitch', 0)) * D2R); look.set(c.position.x + Math.sin(a) * 17, y + 1.3 + e * 17, c.position.z + Math.cos(a) * 17);
+  }
+  c.lookAt(look); c.updateMatrixWorld();
+  if (car) { car.group.position.set(p.x, y, p.z); car.group.rotation.set(0, p.yaw, 0); }
+}
+addEventListener('keydown', (e) => { const d = { ArrowUp: 6, ArrowDown: -6 }[e.code]; if (d) for (const v of views) v.s += d; });
+addEventListener('resize', () => engine.resize?.());
+
+const carState = { v: 0, speed: 0, top: 50, steer: 0, throttle: 0, boosting: false, drift: 0, driftTier: 0, slip: 0, grounded: true, susp: 0, surf: 1, fuel: 60, tank: 100 };
+let last = performance.now(), frames = 0, slow = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; race.time += dt; stepHazards(dt);
+  if (!engineMod) shared.uTime.value = (shared.uTime.value + dt) % 3600;
+  for (const v of views) pose(v);
+  sky?.update?.(dt);
+  for (const z of zones) z.z.update?.(dt, race);
+  world?.update(dt, race, views); car?.update?.(dt, carState); particles?.update?.(dt);
+  const a = performance.now(); engine.render(views, dt); slow = performance.now() - a;
+  if (++frames >= 12) {
+    window.__stats = { calls: engine.info.calls, tris: engine.info.tris, ms: +slow.toFixed(1), bakeMs: Math.round(bakeMs), zone: zones.map(({ id, calls, tris, buildMs }) => ({ id, calls, tris, buildMs })), missing };
+    if (!q.has('clean')) note.textContent = `${zone}  s ${views.map((v) => v.s).join(', ')}  calls ${engine.info.calls}  tris ${(engine.info.tris / 1000).toFixed(0)}k${missing.length ? '\nmissing: ' + missing.map((m) => m.split(':')[0]).join('  ') : ''}`; else note.textContent = '';
+    window.__ready = true;
+  }
+  requestAnimationFrame(frame);
+}
+window.__view = { scene, engine, zones, terrain, track, land, race, views, THREE };
+requestAnimationFrame(frame);
+</script>

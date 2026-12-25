@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Kart physics yard</title>
+<!--
+  Drive the physics on their own: every surface, ramps, walls, props and three sparring cars.
+    W/S or up/down gas and brake, A/D or left/right steer, Shift boost, Space drift/hop/trick, Q/E nose down/up, 1-6 car, O oil, R reset
+  ?car=blacklung   start car
+  ?demo=drift|boost|jump|mud|water|wall|crash|oil|salt   scripted run, then frozen with a silhouette every 0.2 s. ?view=top|side|chase
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #c98f58; overflow: hidden; }
+  body { font: 13px/1.35 Consolas, "Cascadia Mono", monospace; color: #f4e6cf; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #tape { top: auto; bottom: 0; width: 100%; height: 132px; background: #1b1511e6; border-top: 3px solid #d8a23a; }
+  #dash { position: absolute; left: 18px; top: 14px; white-space: pre; background: #1b1511e6; padding: 10px 14px; border-left: 3px solid #d8a23a; }
+  #log { position: absolute; right: 18px; top: 14px; text-align: right; white-space: pre; text-shadow: 0 1px 2px #000; }
+</style>
+<canvas id="view"></canvas>
+<div id="dash"></div>
+<div id="log"></div>
+<canvas id="tape"></canvas>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<script type="module">
+window.__ready = false;
+import * as THREE from 'three';
+import { DT } from '/js/config.js';
+import { CARS, CAR_IDS } from '/js/sim/cars.js';
+import { SURF, SURF_NAMES } from '/js/sim/surfaces.js';
+import { createKart, placeKart, stepKart, collideKarts, collideWorld, spinKart, TUNE } from '/js/sim/kart.js';
+import { createTestTerrain, rampProfile } from '/js/sim/terrain-test.js';
+
+const q = new URLSearchParams(location.search), demo = q.get('demo');
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
+
+// ---- the yard: a tar cross, a salt flat, strips of everything else, waves in one corner, a pond ----
+const pond = (x, z) => Math.hypot(x - 110, z - 60);
+const terrain = createTestTerrain({
+  waterY: -0.6, box: 240,
+  height: (x, z) => {
+    const waves = clamp((-x - 110) / 40, 0, 1) * clamp((z - 20) / 40, 0, 1);
+    return waves * 1.6 * Math.sin(x / 13) * Math.sin(z / 17) - 1.9 * Math.exp(-((pond(x, z) / 26) ** 4));
+  },
+  surface: (x, z) => {
+    if (pond(x, z) < 27) return SURF.water;
+    if (Math.abs(x) < 14 || Math.abs(z) < 12) return SURF.tar;
+    if (z < -12) return x > 14 ? SURF.salt : x > -60 ? SURF.dirt : SURF.rock;
+    if (x > 14) return z < 100 ? SURF.sand : SURF.dirt;
+    return x > -45 ? SURF.mud : x > -90 ? SURF.loose : SURF.dirt;
+  },
+  ramps: [{ x: 0, z: 70, yaw: 0, width: 12, length: 20, angle: 15 }, { x: -120, z: -60, yaw: Math.PI, width: 10, length: 18, angle: 20 }, { x: 70, z: 0, yaw: Math.PI / 2, width: 8, length: 16, angle: 10 }],
+  walls: [[14, -40, 14, -120, 1.2], [-70, -30, -30, -70, 1.2]],
+  props: [{ x: 60, z: -60, r: 1.6 }, { x: 80, z: -90, r: 2.4 }, { x: 40, z: -110, r: 1.2 }, { x: -20, z: 150, r: 3 }, { x: 22, z: 60, r: 1 }],
+});
+
+// ---- scene ----
+const canvas = document.getElementById('view'), renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#d9a066'); scene.fog = new THREE.Fog('#d9a066', 160, 520);
+scene.add(new THREE.HemisphereLight('#ffe2b8', '#5a4636', 1.5));
+const sun = new THREE.DirectionalLight('#fff0d2', 3.2); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 260 }); scene.add(sun, sun.target);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 900);
+
+const COLOR = ['#3a3836', '#a8713f', '#8d6a55', '#e6dccb', '#c99652', '#b98343', '#4a3520', '#3f6d6c', '#28494c'].map((c) => new THREE.Color(c));
+{ // ground, coloured by surface with a 10 m grid so speed and slides can be read
+  const g = new THREE.PlaneGeometry(500, 500, 500, 500); g.rotateX(-Math.PI / 2);
+  const p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, terrain.height(p.getX(i), p.getZ(i), -1e6)); g.computeVertexNormals();
+  const N = 1000, data = new Uint8Array(N * N * 4), c = new THREE.Color();
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const x = (i + 0.5) / N * 500 - 250, z = (j + 0.5) / N * 500 - 250, line = (Math.abs(x % 10) < 0.3 || Math.abs(z % 10) < 0.3) ? 0.82 : 1;
+    c.copy(COLOR[terrain.surface(x, z)]).multiplyScalar(line * (0.94 + 0.06 * Math.sin(x * 1.7 + Math.sin(z)) * Math.cos(z * 1.3))).convertLinearToSRGB(); data.set([c.r * 255, c.g * 255, c.b * 255, 255], (j * N + i) * 4);
+  }
+  const t = new THREE.DataTexture(data, N, N); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+  const uv = g.attributes.uv; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 500 + 0.5, p.getZ(i) / 500 + 0.5);
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: t, roughness: 0.95 })); m.receiveShadow = true; scene.add(m);
+  const water = new THREE.Mesh(new THREE.CircleGeometry(32, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#2f6d70', transparent: true, opacity: 0.72, roughness: 0.12 })); water.position.set(110, terrain.waterY, 60); scene.add(water);
+}
+const steel = new THREE.MeshStandardMaterial({ color: '#7d6450', roughness: 0.6, metalness: 0.3 }), hazard = new THREE.MeshStandardMaterial({ color: '#d8a23a', roughness: 0.7 });
+for (const r of terrain.ramps) { // ramps from the same height function the cars use
+  const n = 24, pos = [], idx = [];
+  for (let i = 0; i <= n; i++) { const a = r.length * i / n, h = rampProfile(r, a); for (const b of [-1, 1]) pos.push(b * r.width / 2, h, a, b * r.width / 2, 0, a); }
+  for (let i = 0; i < n; i++) { const a = i * 4, b = a + 4; idx.push(a, b, a + 2, a + 2, b, b + 2, a, a + 1, b, b, a + 1, b + 1, a + 2, b + 2, a + 3, b + 2, b + 3, a + 3); }
+  const e = n * 4; idx.push(e, e + 1, e + 2, e + 2, e + 1, e + 3);
+  let g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g = g.toNonIndexed(); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: '#8a6b4c', roughness: 0.8, side: THREE.DoubleSide })); m.position.set(r.x, 0.02, r.z); m.rotation.y = r.yaw; m.castShadow = m.receiveShadow = true; scene.add(m);
+  const lip = new THREE.Mesh(new THREE.BoxGeometry(r.width, 0.14, 0.5), hazard); lip.position.set(r.x + Math.sin(r.yaw) * (r.length - 0.3), rampProfile(r, r.length - 0.3) + 0.06, r.z + Math.cos(r.yaw) * (r.length - 0.3)); lip.rotation.set(-r.angle * Math.PI / 180, r.yaw, 0, 'YXZ'); scene.add(lip);
+}
+for (const c of terrain.colliders) {
+  if (c.nx !== undefined) continue;
+  const m = c.type === 'circle' ? new THREE.Mesh(new THREE.CylinderGeometry(c.r * 0.85, c.r, 3, 9), steel)
+    : new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(c.bx - c.ax, c.bz - c.az), Math.min(c.top, 3), c.r * 2), c.top > 10 ? steel : hazard);
+  if (c.type === 'circle') m.position.set(c.x, 1.5, c.z); else { m.position.set((c.ax + c.bx) / 2, Math.min(c.top, 3) / 2, (c.az + c.bz) / 2); m.rotation.y = -Math.atan2(c.bz - c.az, c.bx - c.ax); }
+  m.castShadow = m.receiveShadow = true; scene.add(m);
+}
+
+// ---- cars: boxes on wheels, sized like the collision circles so contacts can be judged ----
+function carMesh(id, opacity = 1) {
+  const k = createKart(id), half = k.ph.reach, w = k.ph.radius, group = new THREE.Group(), body = new THREE.Group(), see = opacity < 1 ? { transparent: true, opacity, depthWrite: false } : {};
+  const paint = new THREE.MeshStandardMaterial({ color: CARS[id].paint, roughness: 0.5, ...see }), dark = new THREE.MeshStandardMaterial({ color: '#1d1a18', roughness: 0.8, ...see });
+  const box = (sx, sy, sz, x, y, z, m) => { const b = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), m); b.position.set(x, y, z); b.castShadow = opacity === 1; body.add(b); return b; };
+  box(w * 1.7, 0.5, half * 1.9, 0, 0.62, 0, paint); box(w * 1.35, 0.42, half * 0.8, 0, 1.05, -half * 0.18, dark); box(w * 1.5, 0.12, 0.35, 0, 1.2, -half * 0.88, paint); box(0.5, 0.16, half * 0.7, 0, 0.93, half * 0.52, dark);
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.6, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffb340', toneMapped: false })); flame.position.set(0, 0.55, -half - 0.7); body.add(flame);
+  const wheels = []; for (const [x, z] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.34, 14).rotateZ(Math.PI / 2), dark), h = new THREE.Group(); h.rotation.order = 'YXZ'; m.castShadow = opacity === 1; h.position.set(x * w * 0.86, 0.42, z * 1.3); h.add(m); group.add(h); wheels.push(h); }
+  group.add(body); return { group, body, wheels, flame };
+}
+const M = new THREE.Matrix4(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+function pose(mesh, k, a) {
+  const p = k.prev, l = (n) => p[n] + (k[n] - p[n]) * a, yaw = l('yaw');
+  Y.set(l('nx'), l('ny'), l('nz')).normalize(); Z.set(Math.sin(yaw), 0, Math.cos(yaw)); Z.addScaledVector(Y, -Z.dot(Y)).normalize(); X.crossVectors(Y, Z);
+  mesh.group.quaternion.setFromRotationMatrix(M.makeBasis(X, Y, Z)); mesh.group.position.set(l('x'), l('y'), l('z'));
+  mesh.body.position.y = l('susp'); mesh.body.rotation.z = clamp(k.slip * 0.22 - k.steer * 0.03, -0.12, 0.12);
+  mesh.wheels[0].rotation.y = mesh.wheels[1].rotation.y = -k.steer * 0.4 + (k.drift ? k.slip * 0.9 : 0);
+  mesh.flame.visible = k.boosting; mesh.flame.scale.setScalar(0.8 + Math.random() * 0.5);
+}
+
+const startId = CARS[q.get('car')] ? q.get('car') : 'kingsnake';
+let me = createKart(startId); const cars = [me], meshes = [];
+const spar = demo ? [] : ['thornback', 'motherlode', 'wishbone'];
+for (const id of spar) cars.push(createKart(id));
+const input = { throttle: 0, brake: 0, steer: 0, boost: false, drift: false, item: 0, look: false, reset: false, pitch: 0 }, mods = { capMul: 1, accelMul: 1, gripMul: 1, boost: null, limp: false, massMul: 1.02 };
+const home = () => cars.forEach((c, i) => placeKart(c, i * 5 - 5, 0, -150, 0)); home();
+function build() { for (const m of meshes) scene.remove(m.group); meshes.length = 0; for (const c of cars) { const m = carMesh(c.id); scene.add(m.group); meshes.push(m); } } build();
+
+// ---- tyre marks: dark on straight running, bright where the car is sliding ----
+const MARKS = 6000, markPos = new Float32Array(MARKS * 12), markCol = new Float32Array(MARKS * 12), markGeo = new THREE.BufferGeometry(); let markN = 0;
+markGeo.setAttribute('position', new THREE.BufferAttribute(markPos, 3)); markGeo.setAttribute('color', new THREE.BufferAttribute(markCol, 3));
+markGeo.setIndex(Array.from({ length: MARKS }, (_, i) => [i * 4, i * 4 + 2, i * 4 + 1, i * 4 + 1, i * 4 + 2, i * 4 + 3]).flat());
+const marks = new THREE.Mesh(markGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 })); marks.frustumCulled = false; scene.add(marks);
+const lastWheel = [null, null];
+function mark(k) {
+  for (const w of [0, 1]) {
+    const side = w ? -0.85 : 0.85, s = Math.sin(k.yaw), c = Math.cos(k.yaw), x = k.x - s * 1.3 + c * side, z = k.z - c * 1.3 - s * side, y = terrain.height(x, z, k.y) + 0.05, was = lastWheel[w];
+    lastWheel[w] = k.ph.contact ? [x, y, z] : null; if (!was || !lastWheel[w]) continue;
+    const dx = x - was[0], dz = z - was[2], l = Math.hypot(dx, dz); if (l < 0.05) { lastWheel[w] = was; continue; }
+    const i = markN++ % MARKS, ox = -dz / l * 0.17, oz = dx / l * 0.17, slide = clamp((Math.abs(k.slip) - 0.1) * 3, 0, 1);
+    markPos.set([was[0] + ox, was[1], was[2] + oz, was[0] - ox, was[1], was[2] - oz, x + ox, y, z + oz, x - ox, y, z - oz], i * 12);
+    for (let v = 0; v < 4; v++) markCol.set(k.boosting ? [1, 0.42, 0.04] : [0.05 + slide * 0.85, 0.04 + slide * 0.75, 0.035 + slide * 0.55], i * 12 + v * 3);
+  }
+  markGeo.setDrawRange(0, Math.min(markN, MARKS) * 6); markGeo.attributes.position.needsUpdate = markGeo.attributes.color.needsUpdate = true;
+}
+
+// ---- keyboard ----
+const down = new Set();
+addEventListener('keydown', (e) => {
+  if (e.repeat) return; down.add(e.code);
+  const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].indexOf(e.code);
+  if (n >= 0) { const o = me; me = cars[0] = createKart(CAR_IDS[n]); placeKart(me, o.x, o.y, o.z, o.yaw, Math.max(0, o.v)); build(); }
+  if (e.code === 'KeyR') home(); if (e.code === 'KeyO') spinKart(me);
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', (e) => down.delete(e.code)); addEventListener('blur', () => down.clear());
+const on = (...k) => k.some((c) => down.has(c));
+function readKeys() {
+  input.throttle = on('KeyW', 'ArrowUp') ? 1 : 0; input.brake = on('KeyS', 'ArrowDown') ? 1 : 0; input.steer = (on('KeyD', 'ArrowRight') ? 1 : 0) - (on('KeyA', 'ArrowLeft') ? 1 : 0);
+  input.drift = on('Space'); input.pitch = (on('KeyE') ? 1 : 0) - (on('KeyQ') ? 1 : 0); mods.boost = on('ShiftLeft', 'ShiftRight') ? 'fuel' : null;
+}
+
+// ---- scripted runs. [x, z, yaw, speed, seconds, fn(t, k)] ----
+const DEMOS = {
+  drift: [0, -60, 0, 47, 3.6, (t, k) => { input.throttle = 1; input.drift = t > 0.3 && t < 2.35; input.steer = input.drift ? 1 : 0; }],
+  boost: [0, -150, 0, 10, 4.2, (t) => { input.throttle = 1; mods.boost = t > 0.6 && t < 3.4 ? 'fuel' : null; }],
+  jump: [0, 20, 0, 47, 2.6, (t, k) => { input.throttle = 1; input.drift = k.z > 82 && k.z < 95; }],
+  mud: [-30, -40, 0, 48, 3.4, () => { input.throttle = 1; }],
+  water: [110, -20, 0, 44, 3.6, () => { input.throttle = 1; }],
+  wall: [-6, -120, 0.32, 46, 2.4, (t) => { input.throttle = 1; }],
+  crash: [0, -120, 0, 58, 1.6, () => { input.throttle = 1; mods.boost = 'fuel'; }],
+  oil: [0, -100, 0, 46, 2.4, (t, k) => { input.throttle = 1; if (Math.abs(t - 0.5) < DT / 2) spinKart(k, undefined, 1); }],
+  salt: [100, -190, 0, 48, 3.4, (t) => { input.throttle = 1; input.steer = t > 0.4 && t < 1.7 ? -1 : 0; }],
+};
+const script = DEMOS[demo];
+if (script) { placeKart(me, script[0], terrain.height(script[0], script[1]), script[1], script[2], script[3]); if (demo === 'crash') { const b = createKart('wishbone'); placeKart(b, 1.3, 0, -95, 0, 34); cars.push(b); build(); } }
+
+// ---- sim ----
+let time = 0; const history = [], logLines = [];
+function tick() {
+  if (script) script[5](time, me); else readKeys();
+  cars.forEach((c, i) => {
+    if (c === me) stepKart(c, input, terrain, DT, mods);
+    else { const a = Math.atan2(c.x, c.z) - 1.9, e = Math.atan2(Math.sin(a - c.yaw), Math.cos(a - c.yaw)), r = Math.hypot(c.x, c.z); stepKart(c, { throttle: demo ? 0.5 : 0.75, brake: 0, steer: demo ? 0 : clamp(-e * 2 + (r - 150) * 0.03, -1, 1) }, terrain, DT); }
+  });
+  for (let a = 0; a < cars.length; a++) for (let b = a + 1; b < cars.length; b++) collideKarts(cars[a], cars[b]);
+  for (const c of cars) collideWorld(c, terrain, DT);
+  time += DT;
+  for (const e of me.ev) { const n = e.force ?? e.impact ?? e.tier; logLines.unshift(`${time.toFixed(2)}  ${e.type}${e.kind ? ' ' + e.kind : ''}${e.with ? ' ' + e.with : ''}${n !== undefined ? ' ' + n.toFixed(n % 1 ? 1 : 0) : ''}`); logLines.length = Math.min(logLines.length, 14); }
+  for (const c of cars) c.ev.length = 0;
+  history.push([me.speed, me.boosting ? 1 : 0, me.drift ? 1 : 0, me.grounded ? 0 : 1, Math.abs(me.slip)]); if (history.length > 1200) history.shift();
+}
+
+// ---- chase camera (a plain one; the game has its own) ----
+const cam = { yaw: 0, fov: 60, y: 0 };
+function chase(a, dt) {
+  const k = me, x = k.prev.x + (k.x - k.prev.x) * a, y = k.prev.y + (k.y - k.prev.y) * a, z = k.prev.z + (k.z - k.prev.z) * a, view = q.get('view');
+  sun.target.position.set(x, y, z); sun.position.set(x + 60, y + 90, z + 50);
+  if (view === 'top' || view === 'side') { const c = track.box; camera.fov = 40; camera.updateProjectionMatrix(); const cx = (c[0] + c[2]) / 2, cz = (c[1] + c[3]) / 2, span = Math.max((c[2] - c[0]) * 1.1, (c[3] - c[1]) * camera.aspect * 0.62, 30) / camera.aspect;
+    if (view === 'top') { camera.position.set(cx - span * 0.18, span * 1.75, cz - span * 0.55); camera.up.set(0, 1, 0); } else camera.position.set(cx + span * 1.7, span * 0.42, cz);
+    camera.lookAt(cx, 0, cz); return; }
+  const head = k.speed > 3 && k.v > 0 ? k.yaw + k.slip * 0.6 : k.yaw; cam.yaw += Math.atan2(Math.sin(head - cam.yaw), Math.cos(head - cam.yaw)) * (1 - Math.exp(-(k.grounded ? 6.5 : 2.2) * dt));
+  cam.y = damp(cam.y, y, 12, dt); cam.fov = damp(cam.fov, 60 + 7 * Math.min(1, k.speed / k.top) ** 2 + (k.boosting ? 9 : 0), k.boosting ? 9 : 3.5, dt);
+  const d = k.ph.reach + 4.6 + (k.boosting ? 1.2 : 0); camera.position.set(x - Math.sin(cam.yaw) * d, Math.max(cam.y + 2.7, terrain.height(x - Math.sin(cam.yaw) * d, z - Math.cos(cam.yaw) * d) + 1), z - Math.cos(cam.yaw) * d);
+  camera.lookAt(x + Math.sin(cam.yaw) * 5, y + 1.1, z + Math.cos(cam.yaw) * 5); camera.fov = cam.fov; camera.updateProjectionMatrix();
+}
+
+const dash = document.getElementById('dash'), log = document.getElementById('log'), tape = document.getElementById('tape'), ink = tape.getContext('2d');
+const meter = (v, n = 16) => '█'.repeat(Math.round(clamp(v, 0, 1) * n)).padEnd(n, '·');
+function readout() {
+  const k = me, c = CARS[k.id];
+  dash.textContent = `${c.name}\n${String(Math.round(k.speed * 3.6)).padStart(3)} km/h  ${k.speed.toFixed(1)} m/s\n${meter(k.speed / TUNE.maxSpeed)}\nground ${SURF_NAMES[k.surf]}${k.depth ? ` ${k.depth.toFixed(2)} m` : ''}  ${k.grounded ? '' : 'AIR ' + k.airTime.toFixed(2)}\nslip   ${(k.slip * 57.3).toFixed(0)} deg\ndrift  ${meter(k.ph.charge / TUNE.tier2, 10)} ${k.driftTier}\nboost  ${(k.boostKind || '-').padEnd(5)} held ${k.hold.toFixed(1)} s`;
+  log.textContent = logLines.join('\n');
+  const W = tape.width = innerWidth, H = tape.height = 132, sx = W / 1200; ink.font = '12px Consolas';
+  history.forEach((h, i) => { const x = i * sx; if (h[1]) { ink.fillStyle = '#ff7a1a55'; ink.fillRect(x, 0, sx + 1, H); } if (h[2]) { ink.fillStyle = '#5ac8c855'; ink.fillRect(x, H - 16, sx + 1, 16); } if (h[3]) { ink.fillStyle = '#ffffff22'; ink.fillRect(x, 0, sx + 1, H); } });
+  const y = (v) => H - 6 - v / 72 * (H - 14); ink.strokeStyle = '#f4e6cf33'; ink.fillStyle = '#f4e6cf99';
+  for (const v of [k.top, k.top * c.boostMul]) { ink.beginPath(); ink.moveTo(0, y(v)); ink.lineTo(W, y(v)); ink.stroke(); ink.fillText(`${v.toFixed(0)} m/s`, 8, y(v) - 3); }
+  const line = (color, f) => { ink.strokeStyle = color; ink.lineWidth = 2; ink.beginPath(); history.forEach((h, i) => (i ? ink.lineTo(i * sx, f(h)) : ink.moveTo(0, f(h)))); ink.stroke(); ink.lineWidth = 1; };
+  line('#ffd27a', (h) => y(h[0])); line('#5ac8c8', (h) => H - 4 - h[4] * 60);
+  ink.fillStyle = '#ffd27a'; ink.fillText('speed', W - 210, 16); ink.fillStyle = '#5ac8c8'; ink.fillText('slip', W - 160, 16); ink.fillStyle = '#ff9a4a'; ink.fillText('boost', W - 120, 16); ink.fillStyle = '#ffffffaa'; ink.fillText('air', W - 72, 16);
+}
+
+const track = { box: [1e9, 1e9, -1e9, -1e9] };
+function resize() { renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+const alphaPose = (a) => cars.forEach((c, i) => pose(meshes[i], c, a));
+
+if (script) {                                       // run it all, leave silhouettes, draw one picture
+  let next = 0;
+  while (time < script[4]) {
+    tick(); mark(me);
+    track.box = [Math.min(track.box[0], me.x), Math.min(track.box[1], me.z), Math.max(track.box[2], me.x), Math.max(track.box[3], me.z)];
+    if (time >= next) { next += 0.2; cars.forEach((c) => { const g = carMesh(c.id, 0.5); pose(g, c, 1); scene.add(g.group); }); }
+    chase(1, DT);
+  }
+  alphaPose(1); chase(1, DT); renderer.render(scene, camera); readout();
+  window.__result = { x: me.x, z: me.z, speed: me.speed, log: logLines }; window.__ready = true;
+} else {
+  let acc = 0, last = performance.now();
+  renderer.setAnimationLoop((now) => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now; acc += dt;
+    for (let n = 0; acc >= DT && n < 8; n++) { tick(); if (n % 2 === 0) mark(me); acc -= DT; }
+    acc = Math.min(acc, DT); alphaPose(acc / DT); chase(acc / DT, dt); renderer.render(scene, camera); readout(); window.__ready = true;
+  });
+}
+</script>

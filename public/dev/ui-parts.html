@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><title>UI parts</title><link rel="stylesheet" href="/css/game.css">
+<style>body{margin:0;background:#c98d54;color:#14100c;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:20px;font:700 22px "Gemunu Libre"}svg.sil{width:100%;height:200px}#logo{grid-column:1/-1;display:flex;gap:40px}#logo svg{height:420px}</style>
+<div id="logo"></div>
+<script type="module">
+window.__ready = false;
+const { silhouetteSVG } = await import('../js/ui/silhouettes.js'); const { CAR_IDS } = await import('../js/sim/cars.js');
+const { createLogo } = await import('../js/ui/logo.js').catch(() => ({}));
+for (const id of CAR_IDS) document.body.insertAdjacentHTML('beforeend', `<div>${id}${silhouetteSVG(id, 7.4)}</div>`);
+if (createLogo) for (const lv of [1, 0.45, 0]) { const l = createLogo(); document.getElementById('logo').append(l.el); l.set(lv); l.update(0.4); }
+window.__ready = true;
+</script>
+</html>

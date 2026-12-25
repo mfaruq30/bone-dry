@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><title>HUD dev page</title>
+<link rel="stylesheet" href="/css/game.css">
+<style>body{margin:0;background:#000;overflow:hidden}canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}</style>
+<canvas id="world"></canvas><canvas id="hud"></canvas>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<script type="module">
+// ?players=1..4 &state=normal|low|empty|pump|boost|count|go|final|wrong|lap|finish|notes &split=h &laps=3
+import { createHud } from '../js/ui/hud.js';
+import { createMockRace, paintBackdrop } from '../js/ui/mock.js';
+import { loadFonts } from '../js/ui/paint.js';
+window.__ready = false;
+const q = new URLSearchParams(location.search), players = Number(q.get('players') || 1), state = q.get('state') || 'normal', laps = Number(q.get('laps') || 3);
+const RECTS = { 1: [[0, 0, 1, 1]], 2: q.get('split') === 'h' ? [[0, 0, 1, .5], [0, .5, 1, .5]] : [[0, 0, .5, 1], [.5, 0, .5, 1]], 3: [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5]], 4: [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5], [.5, .5, .5, .5]] };
+const race = createMockRace({ players, state, laps }), sources = ['kb1', 'kb2', 'pad0', 'phone'];
+const views = RECTS[players].map((rect, i) => ({ rect, car: race.cars[i], source: sources[i] }));
+if (players === 3) views.push({ rect: [.5, .5, .5, .5], war: true });
+await loadFonts();
+const world = document.getElementById('world'), hud = createHud(document.getElementById('hud'));
+function backdrop() { const w = world.width = innerWidth, h = world.height = innerHeight, g = world.getContext('2d'); views.forEach((v, i) => { if (!v.war) paintBackdrop(g, v.rect[0] * w, v.rect[1] * h, v.rect[2] * w, v.rect[3] * h, i + 1); }); }
+backdrop(); addEventListener('resize', () => { backdrop(); hud.resize(); });
+race.cars.slice(0, players).forEach((c, i) => {
+  if (state === 'lap') { c.lapTimes.push(66.18 + i); hud.handle({ type: 'lap', car: i, lap: 2, time: 66.18 + i * 2, best: i < 1 }, race); }
+  if (state === 'final') hud.handle({ type: 'finalLap', car: i }, race);
+  if (state === 'notes') { hud.handle({ type: 'harpoonHit', car: i, by: (i + 1) % 8 }, race); hud.handle({ type: 'lowFuel', car: i }, race); }
+  if (state === 'low') hud.handle({ type: 'lowFuel', car: i }, race);
+  if (state === 'empty') hud.handle({ type: 'empty', car: i }, race);
+  if (state === 'go') hud.handle({ type: 'rocket', car: i, kind: ['perfect', 'good', 'flooded', 'ok'][i] }, race);
+});
+window.__first = 0; { const a = performance.now(); hud.draw(race, views, 0.016); document.getElementById('hud').getContext('2d').getImageData(0, 0, 1, 1); window.__first = Math.round(performance.now() - a); }
+let last = performance.now(), n = 0, sum = 0, worst = 0;
+function frame(t) {
+  const dt = Math.max(0, Math.min(0.05, (t - last) / 1000)); last = t; race.step(dt);
+  const a = performance.now(); hud.draw(race, views, dt); const ms = performance.now() - a;
+  if (++n > 30) { sum += ms; worst = Math.max(worst, ms); window.__perf = { avg: +(sum / (n - 30)).toFixed(3), worst: +worst.toFixed(2), frames: n - 30 }; }
+  if (n === 3) window.__ready = true;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</html>

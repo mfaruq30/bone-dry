@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>overlook</title>
+<!-- The usual views of this zone, through the shared viewer dev/zone.html. Extra parameters are passed on.
+     ?view=lap (default, nine chase cameras) | vista (looking right over the drop) | crest | top -->
+<script>
+const q = new URLSearchParams(location.search), view = q.get('view') || 'lap'; q.delete('view');
+const set = {
+  lap: { s: '2412,2440,2475,2505,2530,2560,2595,2635,2680' }, vista: { s: '2450,2490,2540,2575', yaw: 62 }, crest: { s: '2560' }, top: { s: '2450,2540,2620,2690', cam: 'top', dist: 130 },
+}[view] || {};
+const out = new URLSearchParams({ zone: 'overlook', ...set }); for (const [k, v] of q) out.set(k, v);
+location.replace('zone.html?' + out);
+</script>

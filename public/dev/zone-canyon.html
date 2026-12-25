@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>canyon</title>
+<!--
+  Shortcuts into dev/zone.html for the canyon.
+    dev/zone-canyon.html?view=way      four places along the road (default)     view=ledge   along the shortcut
+    view=fork | arch | gate            single hero shots with a car             view=boulder the rolling rock, half way across
+    view=top                           from above
+  Anything else in the query string is passed on, e.g. &quality=low
+-->
+<script>
+window.__ready = false;
+const VIEWS = {
+  way: 's=390,500,556,700', ledge: 'route=ledge&s=20,48,78,98', gate: 's=386&car=kingsnake', fork: 's=506&car=kingsnake', arch: 's=566&car=kingsnake',
+  boulder: 's=672&t=2.4&on=1&warn=1&car=kingsnake', top: 'cam=top&s=430,540,620,700&dist=120',
+};
+const q = new URLSearchParams(location.search), view = q.get('view') || 'way'; q.delete('view');
+location.replace(`zone.html?zone=canyon&${VIEWS[view] || VIEWS.way}${q.size ? '&' + q : ''}`);
+</script>

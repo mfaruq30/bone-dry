@@ -1,0 +1,135 @@
+<!doctype html><meta charset="utf-8"><title>render diorama</title>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100%;height:100%;display:block}</style>
+<canvas id="c"></canvas>
+<script type="module">
+// All twelve effects in one place, seen from a chase camera.
+//   ?views=1..4  ?q=low|medium|high|ultra  ?drive=1 (cars move)  ?cam=<n> (which spot fills view 1)  ?ao=1 (occlusion only)  ?dyn=1 (dynamic resolution)  ?sun=<degrees above the horizon>  ?turn ?back ?up ?side ?eye=x,y,z&at=x,y,z (camera)
+window.__ready = false;
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createEngine } from '/js/render/engine.js';
+import * as MAT from '/js/render/materials.js';
+import { createSky } from '/js/render/sky.js';
+import { createParticles } from '/js/render/particles.js';
+import { shared } from '/js/render/shared.js';
+import { SURF } from '/js/sim/surfaces.js';
+
+const Q = new URLSearchParams(location.search), nViews = +(Q.get('views') || 1), quality = Q.get('q') || 'high', drive = Q.get('drive') === '1';
+const canvas = document.getElementById('c'), engine = createEngine(canvas, { quality, dynamic: Q.get('dyn') === '1', sunElevation: +(Q.get('sun') || 21) }), { scene } = engine;
+window.__stats = engine.info; window.__engine = engine; window.__THREE = THREE;
+const sky = createSky(scene), fxp = createParticles(scene, { max: 6000 });
+
+// --- ground ------------------------------------------------------------------------------------------------------
+const SIZE = 480, RES = 321, CELL = SIZE / (RES - 1), S = SURF, sm = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const wave = (x, z) => Math.sin(x * 0.043 + Math.sin(z * 0.031) * 1.7) * Math.cos(z * 0.038 + Math.sin(x * 0.021) * 1.3);
+const roadX = (z) => 14 * Math.sin((z + 40) / 46), HW = 8;
+const route = (() => { const n = 226, r = { n, ds: 0, x: new Float32Array(n), z: new Float32Array(n), tx: new Float32Array(n), tz: new Float32Array(n), hw: new Float32Array(n).fill(HW) }; r.ds = 2; for (let i = 0, z = -220; i < n; i++) { r.z[i] = z; r.x[i] = roadX(z); z += 2 * Math.cos(Math.atan((14 / 46) * Math.cos((z + 40) / 46))); } for (let i = 0; i < n; i++) { const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1), dx = r.x[b] - r.x[a], dz = r.z[b] - r.z[a], l = Math.hypot(dx, dz); r.tx[i] = dx / l; r.tz[i] = dz / l; } return r; })();
+const lat = (x, z) => (x - roadX(z)) * Math.cos(Math.atan((14 / 46) * Math.cos((z + 40) / 46)));
+const pool = (x, z) => Math.hypot((x - 33) / 21, (z - 6) / 17);
+function height(x, z) {
+  const d = Math.abs(lat(x, z)), off = sm(HW + 1, HW + 26, d);
+  let h = 1.2 + off * (wave(x, z) * 5.5 + 2.6 + Math.sin(x * 0.12 + z * 0.05) * 0.5 + Math.max(0, wave(x * 0.6 + 40, z * 0.6)) * 6);
+  h -= sm(1.35, 0.35, pool(x, z)) * (h + 6.2);
+  const cliff = sm(112, 124, Math.hypot(x + 10, z + 20) + wave(x * 2, z * 2) * 12) * sm(HW + 8, HW + 22, d) * (1 - sm(0.90, 0.97, ((x - 33) * 0.575 + (z - 6) * 0.818) / Math.max(1, Math.hypot(x - 33, z - 6)))); h += cliff * (26 + 12 * wave(x * 0.7, z * 0.9));
+  return h;
+}
+function surf(x, z) {
+  const d = Math.abs(lat(x, z)), y = height(x, z);
+  if (y < shared.uWaterY.value) return y < shared.uWaterY.value - 0.95 ? S.deep : S.water;
+  if (d < HW) return z < -78 ? S.tar : z < -8 ? S.dirt : z < 40 ? S.tar : z < 74 ? S.sand : z < 110 ? S.rock : S.dirt;
+  if (Math.hypot(x + 34, z - 22) < 19) return S.salt; if (Math.hypot(x + 30, z + 22) < 12) return S.mud; if (Math.hypot(x - 30, z + 34) < 11) return S.rock;
+  return S.loose;
+}
+const ids = new Uint8Array(RES * RES), geo = new THREE.PlaneGeometry(SIZE, SIZE, RES - 1, RES - 1).rotateX(-Math.PI / 2);
+for (let j = 0; j < RES; j++) for (let i = 0; i < RES; i++) { const x = -SIZE / 2 + i * CELL, z = -SIZE / 2 + j * CELL; ids[j * RES + i] = surf(x, z); geo.attributes.position.setY(j * RES + i, height(x, z)); }
+geo.computeVertexNormals();
+const ground = new THREE.Mesh(geo, MAT.makeTerrainMaterial({ surfaceTexture: MAT.makeSurfaceTexture(ids, RES), size: SIZE, res: RES, roadTexture: MAT.makeRoadTexture({ main: route }, { size: SIZE, res: RES }) }));
+const add = (m, cast = true) => { m.castShadow = cast; m.receiveShadow = true; scene.add(m); return m; }; add(ground);
+const water = new THREE.Mesh(new THREE.PlaneGeometry(SIZE, SIZE).rotateX(-Math.PI / 2), MAT.makeWater({ size: SIZE })); water.position.y = shared.uWaterY.value; scene.add(water);
+
+// --- props -------------------------------------------------------------------------------------------------------
+const at = (m, x, z, dy = 0) => { m.position.set(x, height(x, z) + dy, z); return add(m); };
+function boulderGeo(detail = 3, rough = 0.34) {
+  const g = new THREE.IcosahedronGeometry(1, detail * 5), p = g.attributes.position, v = new THREE.Vector3(), a = rnd() * 9;
+  for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).normalize(); let r = 1 + rough * (Math.sin(v.x * 2.6 + a) * Math.sin(v.y * 2.1 + a * 2) + 0.5 * Math.sin(v.z * 4.3 + a) * Math.sin(v.x * 3.7)); for (let k = 0; k < 7; k++) { const nx = Math.sin(k * 2.4 + a), ny = Math.cos(k * 1.7 + a) * 0.8, nz = Math.sin(k * 3.9 + a * 1.3), l = Math.hypot(nx, ny, nz), d = (v.x * nx + v.y * ny + v.z * nz) / l; if (d * r > 0.80) r = 0.80 / d; } p.setXYZ(i, v.x * r, v.y * r * 0.82, v.z * r); }
+  g.deleteAttribute('uv'); g.computeVertexNormals(); return g;
+}
+const rock = MAT.makeRock({ color: '#b07a50', scale: 1, crack: 1 }), darkRock = MAT.makeRock({ color: '#8d6b52', scale: 0.8, crack: 1.2 }), M4 = new THREE.Matrix4(), E3 = new THREE.Euler(), Q4 = new THREE.Quaternion();
+for (let g = 0; g < 3; g++) {
+  const n = 46, im = new THREE.InstancedMesh(boulderGeo(2), g === 1 ? darkRock : rock, n); let k = 0;
+  while (k < n) { const x = (rnd() - 0.5) * 200, z = (rnd() - 0.5) * 200; if (Math.abs(lat(x, z)) < HW + 2.5) continue; const s = 0.35 + rnd() ** 3 * 3.4; if (pool(x, z) < 1 && rnd() < 0.2) continue; E3.set(rnd() * 6, rnd() * 6, rnd() * 6); M4.compose(new THREE.Vector3(x, height(x, z) + s * 0.15, z), Q4.setFromEuler(E3), new THREE.Vector3(s, s, s)); im.setMatrixAt(k++, M4); }
+  add(im);
+}
+const big = new THREE.Mesh(boulderGeo(4), rock); big.scale.setScalar(3.6); at(big, -13.5, -20, 1.2); big.rotation.y = 1.1;
+for (const [x, z, s] of [[20, 2, 1.5], [24, -3, 1.1], [27, 8, 1.9], [33, 0, 1.4], [40, 12, 2.2], [22, 14, 1.0]]) { const b = new THREE.Mesh(boulderGeo(3), darkRock); b.scale.setScalar(s); at(b, x, z, s * 0.35); b.rotation.set(rnd() * 3, rnd() * 3, 0); }
+// mesas behind the dust
+const mesaMat = MAT.makeRock({ color: '#b5673a', scale: 5, crack: 0.9, strata: 1 });
+for (const [x, z, r, h] of [[-120, 170, 46, 62], [-40, 330, 80, 96], [-260, 120, 60, 80], [250, 20, 50, 58], [-190, -190, 70, 74]]) {
+  const g = new THREE.CylinderGeometry(r * 0.8, r, h, 72, 26), p = g.attributes.position; for (let i = 0; i < p.count; i++) { const x0 = p.getX(i), y0 = p.getY(i), z0 = p.getZ(i), a = Math.atan2(z0, x0), f = 1 + 0.13 * Math.sin(a * 5 + x) + 0.07 * Math.sin(a * 13 + z) + 0.04 * Math.sin(a * 29) + 0.05 * Math.floor((y0 / h + 0.5) * 4) * -1; p.setX(i, x0 * f); p.setZ(i, z0 * f); } g.computeVertexNormals();
+  const m = new THREE.Mesh(g, mesaMat); m.position.set(x, h / 2 - 4, z); add(m);
+}
+// chrome and rust, side by side
+const chrome = MAT.makeMetal({ chrome: 1, rust: 0 }), half = MAT.makeMetal({ chrome: 1, rust: 0.45 }), rusty = MAT.makeMetal({ chrome: 0.2, rust: 0.85 }), steel = MAT.makeMetal({ chrome: 0.35, rust: 0.2 });
+at(new THREE.Mesh(new THREE.SphereGeometry(1.15, 64, 40), half), -8.6, -9, 1.1); at(new THREE.Mesh(new THREE.SphereGeometry(0.62, 48, 32), chrome), -9.0, -13, 0.6);
+{ const pipe = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.26, 24, 72), half); at(pipe, 10.4, -9, 1.2); pipe.rotation.y = 0.7; const tank = new THREE.Mesh(new THREE.CapsuleGeometry(1.35, 3.4, 12, 48), rusty); at(tank, 14.5, -24, 1.2); tank.rotation.set(0, 0.5, Math.PI / 2);
+  const st = []; for (let i = 0; i < 4; i++) st.push(new THREE.CylinderGeometry(0.11, 0.13, 1.7, 24).translate(i * 0.34, i * 0.12, 0)); const stack = new THREE.Mesh(mergeGeometries(st), chrome); at(stack, -7.2, -16.5, 0.8); }
+// a stand-in car for each view: paint, chrome, rubber, glow
+const cars = [], paints = ['#8f1d14', '#c98a1e', '#2f8f86', '#3f5a34'], rubber = MAT.makeRubber(), lamp = MAT.makeGlow({ color: '#ff5a10', intensity: 9 }), head = MAT.makeGlow({ color: '#ffe0a8', intensity: 7 });
+function car(i) {
+  const g = new THREE.Group(), p = MAT.makePaint({ color: paints[i], wear: 0.45 }), box = (w, h, d, x, y, z, m, rx = 0) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d, 2, 2, 2), m); b.position.set(x, y, z); b.rotation.x = rx; b.castShadow = b.receiveShadow = true; g.add(b); };
+  box(1.7, 0.45, 3.6, 0, 0.72, 0, p); box(1.3, 0.5, 1.3, 0, 1.15, -0.35, steel); box(1.1, 0.3, 1.2, 0, 1.0, 1.05, p, 0.1); box(0.7, 0.45, 0.7, 0, 1.2, 0.9, chrome); box(2.0, 0.12, 0.3, 0, 0.55, 1.95, half); box(0.35, 0.16, 0.06, 0.55, 0.85, -1.83, lamp); box(0.35, 0.16, 0.06, -0.55, 0.85, -1.83, lamp);
+  for (const [x, z, r] of [[0.98, 1.2, 0.42], [-0.98, 1.2, 0.42], [1.02, -1.15, 0.52], [-1.02, -1.15, 0.52]]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.42, 28).rotateZ(Math.PI / 2), rubber), hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.5, r * 0.5, 0.46, 18).rotateZ(Math.PI / 2), chrome); w.position.set(x, r, z); hub.position.copy(w.position); w.castShadow = w.receiveShadow = true; g.add(w, hub); }
+  for (const x of [0.62, -0.62]) { const e = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 1.1, 16).rotateX(Math.PI / 2 - 0.3), chrome); e.position.set(x, 1.05, -1.5); e.castShadow = true; g.add(e); }
+  g.userData.dynamic = true; scene.add(g); return g;
+}
+// flags with the sun behind them
+const cloths = [MAT.makeCloth({ color: '#c8371a', stripe: '#e8d2a2', flutter: 1.1 }), MAT.makeCloth({ color: '#d99a22', flutter: 1.1 }), MAT.makeCloth({ color: '#2f7f86', stripe: '#d9c9a0', flutter: 1.1 })], poleMat = MAT.makeWood({ color: '#7a5f46' });
+[[-11.5, -4], [-12.5, 6], [11.0, -15], [10.2, 19], [-10, 24]].forEach(([x, z], i) => { const f = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 1.9, 30, 14), cloths[i % 3]); at(f, x + 1.7, z, 5.0); at(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 6.4, 10), poleMat), x, z, 3.0); });
+// spikes
+{ const sp = new THREE.InstancedMesh(new THREE.ConeGeometry(0.2, 1.9, 20, 6), MAT.makeSpike({}), 26), log = new THREE.CylinderGeometry(0.28, 0.32, 9, 20).rotateX(Math.PI / 2); for (let i = 0; i < 26; i++) { const z = -26 + (i % 13) * 0.68, a = i < 13 ? 0.45 : -0.35; M4.compose(new THREE.Vector3(9.8 + (i < 13 ? -0.35 : 0.3), height(9.8, z) + 1.15, z), Q4.setFromEuler(E3.set(0, 0, a)), new THREE.Vector3(1, 1, 1)); sp.setMatrixAt(i, M4); } add(sp); at(new THREE.Mesh(log, poleMat), 9.8, -22, 0.35); }
+// fence, concrete, tyres, barrels with fire, lamps
+{ const w = MAT.makeWood({ color: '#8d6a48' }), parts = []; for (let i = 0; i < 9; i++) { parts.push(new THREE.BoxGeometry(0.16, 1.5, 0.16).translate(i * 2, 0.7, 0)); parts.push(new THREE.BoxGeometry(2.05, 0.2, 0.06).rotateZ((rnd() - 0.5) * 0.1).translate(i * 2 + 1, 0.55, 0.1), new THREE.BoxGeometry(2.05, 0.2, 0.06).rotateZ((rnd() - 0.5) * 0.16).translate(i * 2 + 1, 1.1, 0.1)); } const f = new THREE.Mesh(mergeGeometries(parts), w); at(f, -9.8, -46, 0); f.rotation.y = -1.35; }
+{ const c = MAT.makeConcrete({}); for (let i = 0; i < 4; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.1, 0.7), c); at(b, 9.9 + i * 0.35, -40 + i * 2.9, 0.45); b.rotation.y = 1.5 + rnd() * 0.15; } }
+{ const t = new THREE.InstancedMesh(new THREE.TorusGeometry(0.42, 0.19, 14, 30).rotateX(Math.PI / 2), rubber, 18); for (let i = 0; i < 18; i++) { const c = i % 6, l = Math.floor(i / 6), x = -10.2 - (c % 2) * 0.9, z = -32 + c * 0.95; M4.makeTranslation(x + rnd() * 0.12, height(x, z) + 0.2 + l * 0.36, z); t.setMatrixAt(i, M4); } add(t); }
+const flames = [[-9.6, -26.5], [9.2, -12.2], [-10.8, 13], [11.6, 27]], fire = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), MAT.makeFire({}), flames.length);
+flames.forEach(([x, z], i) => { at(new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 1.1, 28, 1, true), rusty), x, z, 0.55); M4.compose(new THREE.Vector3(x, height(x, z) + 1.85, z), new THREE.Quaternion(), new THREE.Vector3(1.25, 2.1, 1)); fire.setMatrixAt(i, M4); const g = at(new THREE.Mesh(new THREE.SphereGeometry(0.3, 20, 10).scale(1, 0.4, 1), lamp), x, z, 0.98); g.castShadow = false; }); fire.frustumCulled = false; scene.add(fire);
+
+// --- views -------------------------------------------------------------------------------------------------------
+const spots = [{ z: -40, zone: 'scrapyard' }, { z: 2, zone: 'lagoon' }, { z: -98, zone: 'canyon' }, { z: 58, zone: 'dunes' }], first = +(Q.get('cam') || 0), LAY = { 1: [[0, 0, 1, 1]], 2: [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]], 3: [[0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5]], 4: [[0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]] }[nViews], FOV = { 1: 60, 2: 72, 3: 58, 4: 58 }[nViews];
+const views = LAY.map((rect, i) => { const s = spots[(first + i) % 4], c = car(i); cars.push({ g: c, z: s.z, v: 34 + i * 3 }); return { rect, camera: new THREE.PerspectiveCamera(FOV, 1, 0.2, 1600), focus: new THREE.Vector3(), zone: s.zone, speed01: drive ? 0.9 : 0, boost01: 0 }; });
+const side = +(Q.get('side') || 0), up = +(Q.get('up') || 2.5), turn = +(Q.get('turn') || 0), back = +(Q.get('back') || 6.4), look = new THREE.Vector3(), N3 = new THREE.Vector3(); let T = 0;
+function step(dt) {
+  T += dt;
+  cars.forEach((c, i) => {
+    if (drive) { c.z += c.v * dt; if (c.z > 150) c.z = -190; }
+    const z = c.z, x = roadX(z) + Math.sin(T * 0.7 + i) * (drive ? 2 : 0), yaw = Math.atan((14 / 46) * Math.cos((z + 40) / 46)), y = height(x, z), v = views[i]; c.g.position.set(x, y, z); c.g.rotation.y = yaw; v.focus.set(x, y, z);
+    const a = yaw + turn; v.camera.position.set(x - Math.sin(a) * back + Math.cos(a) * side, y + up, z - Math.cos(a) * back - Math.sin(a) * side); const gy = height(v.camera.position.x, v.camera.position.z) + 0.7; if (v.camera.position.y < gy) v.camera.position.y = gy;
+    look.set(x + Math.sin(a) * 5, y + 1.2, z + Math.cos(a) * 5); if (i === 0 && Q.get('eye')) { v.camera.position.fromArray(Q.get('eye').split(',').map(Number)); look.fromArray(Q.get('at').split(',').map(Number)); } v.camera.lookAt(look);
+    const f = [Math.sin(yaw), Math.cos(yaw)], r = [Math.cos(yaw), -Math.sin(yaw)], n = drive ? 1 : 0.35;
+    for (const s of [-1, 1]) {
+      const wx = x - f[0] * 1.4 + r[0] * s * 1.05, wz = z - f[1] * 1.4 + r[1] * s * 1.05, j = () => Math.random() - 0.5;
+      if (Math.random() < dt * 60 * n) fxp.emit('dust', wx, y + 0.3, wz, -f[0] * 5 + j() * 3, 1.2 + Math.random(), -f[1] * 5 + j() * 3, 0.9);
+      if (Math.random() < dt * 40 * n) fxp.emit('sand', wx, y + 0.15, wz, -f[0] * 8 + j() * 3 + r[0] * s * 2, 3 + Math.random() * 2, -f[1] * 8 + j() * 3 + r[1] * s * 2, 0.7);
+      if (Q.get('boost') === '1') { v.boost01 = 1; for (let k = 0; k < 2; k++) fxp.emit('boost', x - f[0] * 2.05 + r[0] * s * 0.62, y + 1.2, z - f[1] * 2.05 + r[1] * s * 0.62, f[0] * (drive ? c.v - 9 : -7) + j(), 0.9 + j() * 0.6, f[1] * (drive ? c.v - 9 : -7) + j()); }
+    }
+  });
+  // steady little emitters so every particle kind is on show
+  const e = (kind, x, z, dy, vx, vy, vz, rate, s = 1) => { if (Math.random() < rate * dt) fxp.emit(kind, x, height(x, z) + dy, z, vx + (Math.random() - 0.5) * 2.4, vy + Math.random() * 1.5, vz + (Math.random() - 0.5) * 2.4, s); };
+  flames.forEach(([x, z]) => { e('smoke', x, z, 2.9, 0.4, 1.4, 0.1, 9, 0.8); e('fire', x, z, 1.3, 0, 1.2, 0, 16, 0.55); });
+  e('spark', 10.4, -9, 2.4, 0, 3.5, -1, 120); e('mud', -21, -18, 0.2, 2, 6, -1, 30); e('water', 20.5, 1, 0.9, -1, 5, -1, 40); e('debris', -13, -17, 4.0, 2, 3, -2, 8); e('salt', -22, 14, 0.4, 2, 1.5, 0, 14);
+}
+if (Q.get('ao') === '1') engine.post.debugAo(true);
+let last = performance.now(), frames = 0;
+for (let i = 0; i < 90; i++) { step(1 / 60); fxp.update(1 / 60); }
+function frame(now) { const dt = Math.min(0.05, (now - last) / 1000); last = now; if (!window.__hold) { step(dt); fxp.update(dt); engine.render(views, dt); if (++frames === 12) window.__ready = true; } requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+/** Back-to-back frames with a pixel read after each: true CPU + GPU cost, free of vsync. */
+window.__bench = async (n = 90) => {
+  window.__hold = true; const gl = engine.renderer.getContext(), px = new Uint8Array(4), sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), t = []; let cpu = 0;
+  for (let i = 0; i < 20; i++) { step(1 / 60); fxp.update(1 / 60); engine.render(views, 1 / 60); sync(); }
+  for (let i = 0; i < n; i++) { const a = performance.now(); step(1 / 60); fxp.update(1 / 60); engine.render(views, 1 / 60); cpu += performance.now() - a; sync(); t.push(performance.now() - a); if (i % 30 === 29) await new Promise((r) => setTimeout(r)); }
+  t.sort((a, b) => a - b); window.__hold = false; const c = canvas; return { views: nViews, q: quality, px: c.width + 'x' + c.height, frameMs: +t[n >> 1].toFixed(2), p95: +t[Math.floor(n * 0.95)].toFixed(2), cpuMs: +(cpu / n).toFixed(2), calls: engine.renderer.info.render.calls, tris: engine.renderer.info.render.triangles };
+};
+</script>

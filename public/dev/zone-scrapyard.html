@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>scrapyard</title>
+<!-- The usual views of this zone, through the shared viewer dev/zone.html. Extra parameters are passed on.
+     ?view=lap (default, nine chase cameras) | alley | jaws | crane | top -->
+<script>
+const q = new URLSearchParams(location.search), view = q.get('view') || 'lap'; q.delete('view');
+const set = {
+  lap: { s: '2700,2742,2800,2850,2900,20,130,190,290' }, alley: { s: '20,60,96,150', route: 'crusher' }, jaws: { s: '98', route: 'crusher', t: 4 },
+  crane: { s: '284', t: 10 }, top: { s: '2760,2900,60,250', cam: 'top', dist: 150 },
+}[view] || {};
+const out = new URLSearchParams({ zone: 'scrapyard', ...set }); for (const [k, v] of q) out.set(k, v);
+location.replace('zone.html?' + out);
+</script>

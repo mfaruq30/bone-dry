@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8"><title>world viewer</title>
+<!--
+  The whole world with a real race driven by the AI. Same query as dev/zone.html where it makes sense:
+    dev/world.html?s=80,900,1700,2400            fixed cameras, up to four places       &cam=chase|top|side|low  &lat= &yaw= &pitch= &back= &up= &dist= &fov=
+    dev/world.html?views=4&t=20                  four split-screen views that follow cars 0..3 after 20 s of racing
+    &t=<s>  race clock to run up to before drawing (countdown starts at -4)     &fuel=0.1  everybody nearly dry     &pump=1  cars parked at the pumps of station &st=0
+    &items=1  oil, harpoon and ether in front of the camera     &nocars=1     &quality=      &fixed=1 no dynamic resolution      &profile=1  fills window.__bill with calls and triangles per part and pass
+  window.__stats = per view and per zone cost
+-->
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<style>html,body{margin:0;height:100%;background:#1a1512;overflow:hidden}canvas{display:block;width:100vw;height:100vh}#note{position:fixed;left:8px;bottom:6px;font:12px/1.35 monospace;color:#ffe9c8;text-shadow:0 1px 2px #000;white-space:pre}</style>
+<canvas id="c"></canvas><div id="note"></div>
+<script type="module">
+window.__ready = false;
+import * as THREE from 'three';
+import { createTrack } from '../js/sim/track.js';
+import { createTerrainAsync } from '../js/sim/terrain.js';
+import zoneDefs from '../js/sim/zones/index.js';
+import { stationColliders } from '../js/sim/stations.js';
+import { createRace } from '../js/sim/race.js';
+import { CARS } from '../js/sim/cars.js';
+import { createEngine } from '../js/render/engine.js';
+import { createSky } from '../js/render/sky.js';
+import { createParticles } from '../js/render/particles.js';
+import { createWorld } from '../js/world/index.js';
+import { PLAYER_COLORS, AI_COLORS, DT } from '../js/config.js';
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? Number(q.get(k)) : d), note = document.getElementById('note'), quality = q.get('quality') || 'high', D2R = Math.PI / 180, times = {};
+const clock = async (name, fn) => { const t = performance.now(), r = await fn(); times[name] = Math.round(performance.now() - t); return r; };
+const track = createTrack(), terrain = await clock('terrain', () => createTerrainAsync(track, zoneDefs, (p) => { note.textContent = `terrain ${Math.round(p * 100)} %`; }));
+for (const c of stationColliders(track)) terrain.addCollider(c);
+const engine = createEngine(document.getElementById('c'), { quality, dynamic: !q.has('fixed') }), { scene } = engine, sky = createSky(scene), particles = createParticles(scene, { max: 4000 });
+const ids = Object.keys(CARS), humans = Number(q.get('views') || 1), race = await clock('race', () => createRace({ track, terrain, laps: 3, seed: num('seed', 3), entrants: Array.from({ length: 8 }, (_, i) => ({ carId: ids[i % ids.length], human: i < humans ? i : -1, name: 'P' + (i + 1), color: i < humans ? PLAYER_COLORS[i] : AI_COLORS[i] })) }));
+const world = await clock('world', () => createWorld({ scene, track, terrain, quality, particles, onProgress: (p) => { note.textContent = `world ${Math.round(p * 100)} %`; } }));
+let rigs = []; if (!q.has('nocars')) { const { createCar } = await import('../js/cars/index.js'); rigs = race.cars.map((c, i) => { const r = createCar(c.id, { color: c.color, shape: null, number: i + 1 }); scene.add(r.group); return r; }); }
+
+const none = [null, null, null, null]; for (let t = race.time; t < num('t', -4); t += DT) race.tick(none); race.drainEvents();
+if (q.has('fuel')) for (const c of race.cars) c.fuel = c.tank * num('fuel');
+const freeze = q.has('pump') || q.has('items') || q.has('freeze');
+if (q.has('pump')) { const st = track.stations[num('st', 0)]; for (let i = 0; i < num('pump'); i++) { const c = race.cars[i], a = [-10.5, -3.5, 3.5, 10.5][(i * 2 + 1) % 4], w = track.at(st.s + a), p = track.at(st.s + a, -(w.hw + 5.7)); Object.assign(c, { x: p.x, y: terrain.ground(p.x, p.z), z: p.z, yaw: p.yaw, s: st.s + a, station: st.id, speed: 0, v: 0, vx: 0, vz: 0, pumping: true, fuel: 40 }); } }
+if (q.has('items')) { const s = (q.get('s') || '100').split(',').map(Number)[0], put = (i, a, lat) => { const p = track.at(s + a, lat), c = race.cars[i]; Object.assign(c, { x: p.x, y: terrain.ground(p.x, p.z), z: p.z, yaw: p.yaw, s: s + a, station: -1, speed: 30, nx: 0, ny: 1, nz: 0 }); return c; };
+  const c0 = put(0, 12, -3), c1 = put(1, 24, 3), c2 = put(2, 15, 5); c2.boosting = true; c2.boostKind = 'ether'; race.harpoons.push({ id: 1, from: 0, to: 1, t: .3, x: c1.x, y: c1.y + .8, z: c1.z }); const o = track.at(s + 8, 2); race.slicks.push({ id: 5, x: o.x, y: terrain.ground(o.x, o.z), z: o.z, r: 1.6, age: 3, life: 20 });
+  [['jerrycan', -6, 14], ['crate', -1, 20], ['jerrycan', 8, 22], ['crate', 6, 30]].forEach(([kind, lat, a], i) => { const p = track.at(s + a, lat); race.pickups.push({ id: 900 + i, kind, x: p.x, y: terrain.ground(p.x, p.z), z: p.z, live: true }); }); const c3 = put(3, 20, -7); c3.limping = true; c3.rule.limped = 6.5; c3.rule.towedLap = 0; }
+
+const follow = q.has('views'), cam = q.get('cam') || 'chase', spots = follow ? [] : (q.get('s') || '100').split(',').map(Number).slice(0, 4), n = follow ? humans : spots.length, cols = n > 1 ? 2 : 1, rows = Math.ceil(n / cols), look = new THREE.Vector3(), p = {};
+const views = Array.from({ length: n }, (_, i) => ({ rect: [(i % cols) / cols, Math.floor(i / cols) / rows, 1 / cols, 1 / rows], camera: new THREE.PerspectiveCamera(num('fov', cam === 'top' ? 45 : 75), 16 / 9, .2, 2400), focus: new THREE.Vector3(), zone: 'scrapyard', speed01: 0, boost01: 0, car: race.cars[i] }));
+function pose(v, i) {
+  const c = v.camera; let x, y, z, yaw; if (follow) { const k = race.cars[i]; ({ x, y, z, yaw } = k); v.zone = k.zone; } else { track.at(spots[i], num('lat', 0), undefined, p); ({ x, z, yaw } = p); y = terrain.height(x, z); v.zone = p.zone; } v.focus.set(x, y, z);
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
+  if (cam === 'top') { const d = num('dist', 110); c.position.set(x - fx * d * .25, y + d, z - fz * d * .25); look.copy(v.focus); }
+  else if (cam === 'side') { const d = num('dist', 26); c.position.set(x - fz * d, y + num('up', 4), z + fx * d); look.set(x, y + num('look', 2), z); }
+  else { const back = num('back', 7), a = yaw - num('yaw', 0) * D2R; c.position.set(x - fx * back, 0, z - fz * back); c.position.y = Math.max(y, terrain.height(c.position.x, c.position.z)) + num('up', cam === 'low' ? .8 : 2.6); look.set(c.position.x + Math.sin(a) * 17, y + 1.3 + Math.tan(num('pitch', 0) * D2R) * 17, c.position.z + Math.cos(a) * 17); }
+  c.lookAt(look); c.updateMatrixWorld();
+}
+// ?profile=1: who draws what, per pass, summed over the last frame
+let bill = null; if (q.has('profile')) { const R = engine.renderer, inner = R.renderBufferDirect; R.renderBufferDirect = function (camera, sc, g, m, o, grp) { if (bill) { let t = o; const path = []; while (t && t !== scene) { path.unshift(t.name || t.type); t = t.parent; } const pass = sc === null ? 'shadow' : camera.layers.mask & 2 ? 'main' : 'mirror', k = pass + ' ' + path.slice(0, path[0] === 'fixtures' ? 2 : 1).join('/'); const c = g.index ? g.index.count : g.attributes.position.count, tri = Math.min(c, g.drawRange.count) / 3 * (o.isInstancedMesh ? o.count : g.isInstancedBufferGeometry ? g.instanceCount : 1); const b = bill[k] || (bill[k] = [0, 0]); b[0]++; b[1] += Math.round(tri); } return inner.call(this, camera, sc, g, m, o, grp); }; }
+let last = performance.now(), acc = 0, frames = 0, cpu = 0;
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now; if (!freeze) { acc += dt; while (acc > DT) { race.tick(none); acc -= DT; } race.drainEvents(); }
+  views.forEach(pose); const t = performance.now(); sky.update(dt); world.update(dt, race, views); cpu += performance.now() - t;
+  rigs.forEach((r, i) => { const c = race.cars[i]; r.group.position.set(c.x, c.y, c.z); r.group.rotation.set(0, c.yaw, 0); r.group.up.set(c.nx, c.ny, c.nz); r.update(dt, c); }); particles.update(dt); if (q.has('profile')) bill = {}; engine.render(views, dt);
+  if (++frames === num('settle', 24)) { window.__stats = { n, calls: engine.info.calls, perView: Math.round(engine.info.calls / n), trisPerView: Math.round(engine.info.tris / n), cpuMs: engine.info.ms, gpuMs: engine.info.gpu, worldUpdateMs: +(cpu / frames).toFixed(2), scale: engine.info.scale, times, zones: world.stats() }; if (bill) window.__bill = Object.entries(bill).sort((a, b) => b[1][0] - a[1][0]).map(([k, v]) => `${k}: ${v[0]} calls ${(v[1] / 1000).toFixed(0)}k`); if (!q.has('clean')) note.textContent = `calls/view ${window.__stats.perView}  tris/view ${(window.__stats.trisPerView / 1000).toFixed(0)}k  gpu ${engine.info.gpu} ms`; else note.textContent = ''; window.__ready = true; }
+  requestAnimationFrame(frame);
+}
+window.__view = { scene, engine, race, world, track, terrain, views, spots, THREE }; requestAnimationFrame(frame);
+</script>

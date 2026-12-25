@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- Car showroom.
+  cars.html                    all six in a row              ?car=kingsnake   one car on a turntable (&a=degrees to stop it, &h=camera height, &d=distance)
+  ?view=rear                   four chase views at split-screen size (&set=2 for the others, &car=id for one)
+  ?anim=1                      cycle through driving states (&state=boost holds one, &t=seconds runs it before the first frame)
+  ?sil=1                       64 px silhouettes from behind plus the overlap table     ?grid=1   eight cars, counts draw calls
+  ?player=0..3                 player identity     ?front=1  look at the noses     ?sun=degrees  where the sun stands -->
+<meta charset="utf-8"><title>BONE DRY cars</title>
+<style>html,body{margin:0;height:100%;background:#1b1613;overflow:hidden;color:#e8dcc0;font:13px/1.5 "Courier New",monospace}canvas{display:block}#t{position:fixed;left:12px;top:10px;white-space:pre;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+<body><div id="t"></div>
+<script type="module">
+window.__ready = false;
+import * as THREE from 'three';
+import { createCar, preloadCar } from '../js/cars/index.js';
+import { CARS, CAR_IDS } from '../js/sim/cars.js';
+import { PLAYER_COLORS, PLAYER_SHAPES, AI_COLORS } from '../js/config.js';
+import { SURF } from '../js/sim/surfaces.js';
+import { shared } from '../js/render/shared.js';
+import { dustify } from '../js/render/materials.js';
+import { createEngine } from '../js/render/engine.js';
+import { createSky } from '../js/render/sky.js';
+
+const q = new URLSearchParams(location.search), num = (n, d) => (q.get(n) === null ? d : Number(q.get(n))), label = document.getElementById('t');
+const player = num('player', 0), who = (i, ai) => (ai ? { color: AI_COLORS[i % 8], number: 10 + i } : { color: PLAYER_COLORS[i % 4], shape: PLAYER_SHAPES[i % 4], number: (i % 4) + 1 });
+{ const a = THREE.MathUtils.degToRad(num('sun', q.get('front') ? 40 : 215)); shared.uSunDir.value.set(Math.sin(a) * .8, .60, Math.cos(a) * .8).normalize(); }   // ?sun = compass bearing of the sun; 180 lights the tails
+
+// Mock CarState, shaped like the contract. Each clip fills the fields a real race would.
+const CLIPS = {
+  idle: () => ({}), cruise: () => ({ v: 40, throttle: 1 }), boost: (t) => ({ v: 60, throttle: 1, boosting: true, boostKind: 'fuel', hold: Math.min(t, 4) }),
+  mini: () => ({ v: 52, throttle: 1, boosting: true, boostKind: 'mini', hold: .5 }), ether: () => ({ v: 60, throttle: 1, boosting: true, boostKind: 'ether', hold: 1 }),
+  brake: (t) => ({ v: Math.max(4, 44 - 34 * (t % 1.6)), braking: true }), right: () => ({ v: 38, throttle: 1, steer: 1, rate: -1.25 }), left: () => ({ v: 38, throttle: 1, steer: -1, rate: 1.25 }),
+  drift: () => ({ v: 36, throttle: 1, steer: .7, drift: 1, rate: -1.5, slip: .5 }), air: () => ({ v: 48, throttle: 1, grounded: false }), land: (t) => ({ v: 46, throttle: 1, susp: -.35 * Math.exp(-(t % 1.2) * 7) * Math.cos((t % 1.2) * 16) }),
+  limp: () => ({ v: 18, throttle: 1, limping: true }), mud: () => ({ v: 26, throttle: 1, surf: SURF.mud }), rough: () => ({ v: 40, throttle: 1, surf: SURF.rock }), pump: () => ({ v: 0, pumping: true }),
+};
+const names = Object.keys(CLIPS); let clip = q.get('state') || 'idle', clipT = 0; const mock = { yaw: 0 };
+function state(dt) {
+  clipT += dt; if (q.get('anim') && !q.get('state') && clipT > 2.2) { clipT = 0; clip = names[(names.indexOf(clip) + 1) % names.length]; }
+  const s = { v: 0, speed: 0, throttle: 0, steer: 0, braking: false, boosting: false, boostKind: null, hold: 0, drift: 0, grounded: true, surf: SURF.dirt, susp: 0, limping: false, pumping: false, ...CLIPS[clip](clipT) };
+  s.speed = Math.abs(s.v); mock.yaw += (s.rate || 0) * dt; s.yaw = mock.yaw; const a = s.yaw + (s.slip || 0); s.vx = Math.sin(a) * s.v; s.vz = Math.cos(a) * s.v; s.top = 48; return s;
+}
+const run = (cars, seconds) => { for (let t = 0; t < seconds; t += 1 / 60) { const s = state(1 / 60); for (const c of cars) c.update(1 / 60, s); } };
+const t0 = performance.now(); window.__info = CAR_IDS.map((id) => { const a = performance.now(), m = preloadCar(id); return { id, ms: Math.round(performance.now() - a), tris: m.tris, main: m.mainTris, L: +m.length.toFixed(2), H: +m.height.toFixed(2) }; }); window.__buildMs = Math.round(performance.now() - t0);
+
+function silhouettes() {                                           // flat shapes at 64 px, then intersection over union for every pair
+  const renderer = new THREE.WebGLRenderer(), rt = new THREE.WebGLRenderTarget(256, 256), masks = {}; renderer.toneMapping = THREE.NoToneMapping;
+  const c2 = document.createElement('canvas'); c2.width = innerWidth; c2.height = innerHeight; document.body.append(c2); const g = c2.getContext('2d'); g.fillStyle = '#b98a5a'; g.fillRect(0, 0, 4000, 4000); g.font = '14px Courier New';
+  const cam = new THREE.PerspectiveCamera(40, 1, .1, 100); cam.position.set(0, 3.2, -8.5); cam.lookAt(0, 1.1, 0); shared.uFogDensity.value = 0;
+  for (const [n, id] of CAR_IDS.entries()) {
+    const s = new THREE.Scene(), car = createCar(id, who(0)); for (let i = 0; i < 90; i++) car.update(1 / 60, { v: 40, speed: 40, throttle: 1, yaw: 0 });
+    s.background = new THREE.Color(0); s.add(car.group, new THREE.AmbientLight(0xffffff, 60));
+    renderer.setRenderTarget(rt); renderer.render(s, cam); const px = new Uint8Array(256 * 256 * 4); renderer.readRenderTargetPixels(rt, 0, 0, 256, 256, px); renderer.setRenderTarget(null);
+    const m = masks[id] = new Uint8Array(65536), img = new ImageData(256, 256); for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) { const i = ((255 - y) * 256 + x) * 4, on = px[i] + px[i + 1] + px[i + 2] > 6; m[y * 256 + x] = on; img.data.set(on ? [24, 18, 14, 255] : [185, 138, 90, 255], (y * 256 + x) * 4); }
+    const big = document.createElement('canvas'); big.width = big.height = 256; big.getContext('2d').putImageData(img, 0, 0); const sm = document.createElement('canvas'); sm.width = sm.height = 64; const sg = sm.getContext('2d'); sg.imageSmoothingQuality = 'high'; sg.drawImage(big, 0, 0, 64, 64);
+    g.drawImage(sm, 40 + n * 205, 40); g.imageSmoothingEnabled = false; g.drawImage(sm, 20 + n * 205, 130, 192, 192); g.fillStyle = '#1b1613'; g.fillText(id, 40 + n * 205, 345);
+  }
+  const table = window.__iou = CAR_IDS.map((a) => CAR_IDS.map((b) => { let i = 0, u = 0; for (let k = 0; k < 65536; k++) { i += masks[a][k] & masks[b][k]; u += masks[a][k] | masks[b][k]; } return +(i / u).toFixed(2); }));
+  g.fillText('overlap (accept under about 0.62)', 40, 390); table.forEach((r, i) => { g.fillText(CAR_IDS[i].padEnd(12) + r.map((v) => v.toFixed(2)).join('  '), 40, 415 + i * 20); }); window.__ready = true;
+}
+
+function show() {
+  const canvas = document.createElement('canvas'); canvas.width = innerWidth; canvas.height = innerHeight; canvas.style.cssText = 'width:100vw;height:100vh'; document.body.append(canvas);
+  const engine = createEngine(canvas, { quality: q.get('quality') || 'high', dynamic: false }), { scene } = engine, sky = createSky(scene);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), dustify(new THREE.MeshStandardMaterial({ color: 0xa06a3c, roughness: .97 }))); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+  const one = q.get('car'), rear = q.get('view') === 'rear', cars = [], cams = [], place = (c, x, z, yaw = 0) => { c.group.position.set(x, 0, z); c.group.rotation.y = yaw; scene.add(c.group); cars.push(c); return c; };
+  const cam = (fov) => { const c = new THREE.PerspectiveCamera(fov, 16 / 9, .1, 2000); scene.add(c); cams.push(c); return c; };
+  if (q.get('grid')) { for (let i = 0; i < 8; i++) place(createCar(CAR_IDS[i % 6], who(i, i > 3)), (i % 2) * 4 - 2, 8 - i * 4.5).setFocus(i < 4 ? 1 : 0); cam(40).position.set(num('x', 9), 5, -26); cams[0].lookAt(0, 1, -4); }
+  else if (rear) { const ids = one ? [one] : q.get('set') === '2' ? [4, 5, 0, 3].map((i) => CAR_IDS[i]) : CAR_IDS.slice(0, 4); ids.forEach((id, i) => { const c = place(createCar(id, who(one ? player : i)), i * 60, 0), k = num('d', 1), v = cam(num('fov', 58)); v.position.set(i * 60, c.cam.height, -c.cam.dist * k); v.lookAt(i * 60, 1.2, 5); }); }
+  else if (one) { place(createCar(one, who(player)), 0, 0); cam(32); }
+  else { CAR_IDS.forEach((id, i) => place(createCar(id, who(i)), (i - 2.5) * (q.get('front') ? 4.3 : -4.3), 0, q.get('front') ? .5 : -.42)); cam(28).position.set(0, 4.6, q.get('front') ? 27 : -27); cams[0].lookAt(0, 1.3, 0); }
+  run(cars, 2); clipT = 0; if (q.get('t')) run(cars, num('t', 0));
+  const views = cams.map((camera, i) => ({ rect: cams.length > 1 ? [(i % 2) * .5, (i >> 1) * .5, .5, .5] : [0, 0, 1, 1], camera, focus: cars[rear ? i : 0].group.position, zone: 'scrapyard', speed01: 0, boost01: 0 }));
+  let a = THREE.MathUtils.degToRad(num('a', 215)), last = performance.now();
+  const frame = () => {
+    const now = performance.now(), dt = Math.min(.05, (now - last) / 1000); last = now; const s = state(dt); for (const c of cars) c.update(dt, s);
+    if (one && !rear) { if (q.get('a') === null) a += dt * .4; const c = cars[0], d = num('d', c.length * 1.5 + 1.8), y = num('y', c.height * .40); cams[0].position.set(Math.sin(a) * d + num('x', 0), num('h', y + d * .20), Math.cos(a) * d + num('z', 0)); cams[0].lookAt(num('x', 0), y, num('z', 0)); }
+    shared.uTime.value = (shared.uTime.value + dt) % 3600; sky.update(dt); engine.render(views, dt); window.__engine = engine.info;
+    label.textContent = (one ? `${CARS[one].name}  ${CARS[one].tag}` : '') + (q.get('anim') ? `\n${clip}` : ''); window.__ready = true; requestAnimationFrame(frame);
+  };
+  window.__cars = cars; frame();
+}
+if (q.get('sil')) silhouettes(); else show();
+</script>
