@@ -90,4 +90,8 @@ npm test
 | `node tools/fake-phone.mjs --n 3` | Pretend phones |
 | `node tools/build-web.mjs` | Builds the browser version into `dist-web/` |
 
-Credits and licences: [public/assets/CREDITS.md](public/assets/CREDITS.md), fonts in `public/fonts` (OFL).
+## License
+
+The code is [MIT](LICENSE): use it, change it, share it, and keep the notice.
+
+Not covered by it: the fonts in `public/fonts` keep their own OFL licence, and the textures are CC0 ([public/assets/CREDITS.md](public/assets/CREDITS.md)).

@@ -24,6 +24,7 @@ for (const [from, to] of vendor) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(path.join(root, 'node_modules', from), target);
 }
+fs.copyFileSync(path.join(root, 'LICENSE'), path.join(out, 'LICENSE'));
 fs.writeFileSync(path.join(out, '.nojekyll'), '');    // GitHub Pages would otherwise leave vendor/ out
 
 console.log(`Built ${out}`);
